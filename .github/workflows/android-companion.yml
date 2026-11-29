@@ -6,7 +6,7 @@ on:
     tags: ['v*']
     paths:
       - 'client/android-desktop/**'
-      - 'cmd/gosshd-android-agent/**'
+      - 'cmd/linksphere-android-agent/**'
       - 'internal/**'
       - 'scripts/android-desktop/**'
       - 'scripts/build-agent-android.ps1'
@@ -17,7 +17,7 @@ on:
   pull_request:
     paths:
       - 'client/android-desktop/**'
-      - 'cmd/gosshd-android-agent/**'
+      - 'cmd/linksphere-android-agent/**'
       - 'internal/**'
       - 'scripts/android-desktop/**'
       - 'scripts/build-agent-android.ps1'
@@ -75,7 +75,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Test private configuration and package-managed updates
-        run: go test ./cmd/gosshd-android-agent ./internal/agent -run 'TestLoadAPKConfig|TestAPKConfig|TestAPKManagedAgent' -count=1
+        run: go test ./cmd/linksphere-android-agent ./internal/agent -run 'TestLoadAPKConfig|TestAPKConfig|TestAPKManagedAgent' -count=1
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

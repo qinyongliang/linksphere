@@ -27,7 +27,7 @@ try {
     $env:CC='"' + $clang + '" --target=' + $p.Target
     Write-Host "building independent desktop MCP android/$($p.Arch) (API 24+)"
     $flags = "-s -w -extldflags=-Wl,-z,max-page-size=16384 -X main.version=$Version"
-    go build -buildmode=pie -trimpath -ldflags $flags -o "$dir/gosshd-desktop-mcp" ./cmd/gosshd-desktop-mcp
+    go build -buildmode=pie -trimpath -ldflags $flags -o "$dir/gosshd-desktop-mcp" ./cmd/linksphere-desktop-mcp
     if ($LASTEXITCODE -ne 0) { throw "Android desktop $($p.Arch) build failed" }
     Copy-Item -LiteralPath docs/desktop-mcp.md,docs/android-desktop-mcp.md -Destination $dir
   }

@@ -19,7 +19,7 @@ for arch in armv7 arm64; do
   else
     goarch=arm64; goarm=''; target=aarch64-linux-android24
   fi
-  output="build/agent/$version/android/$arch/gosshd-agent"
+  output="build/agent/$version/android/$arch/linksphere-agent"
   mkdir -p "$(dirname "$output")"
   echo "building agent android/$arch (API 24+)"
   # anet's restricted Android linknames require a scoped workaround.
@@ -27,6 +27,6 @@ for arch in armv7 arm64; do
     CC="\"$clang\" --target=$target" \
     go build -buildmode=pie -trimpath \
       -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384 -X main.version=$version" \
-      -o "$output" ./cmd/gosshd-agent
-  cp "$output" "dist/gosshd-agent-$version-android-$arch"
+      -o "$output" ./cmd/linksphere-agent
+  cp "$output" "dist/linksphere-agent-$version-android-$arch"
 done

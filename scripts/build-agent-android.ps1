@@ -32,8 +32,8 @@ try {
   foreach ($p in $platforms) {
     $dir = if ($APK) { Join-Path "build/agent-apk/$Version" $p.ABI } else { Join-Path "build/agent/$Version/android" $p.Arch }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    $output = Join-Path $dir $(if ($APK) { 'libgosshd_agent.so' } else { 'gosshd-agent' })
-    $package = if ($APK) { './cmd/gosshd-android-agent' } else { './cmd/gosshd-agent' }
+    $output = Join-Path $dir $(if ($APK) { 'libgosshd_agent.so' } else { 'linksphere-agent' })
+    $package = if ($APK) { './cmd/linksphere-android-agent' } else { './cmd/linksphere-agent' }
     $env:GOOS = 'android'
     $env:GOARCH = $p.GOARCH
     $env:GOARM = $p.GOARM
@@ -45,7 +45,7 @@ try {
     Write-Host "building agent android/$($p.Arch) (API 24+)"
     go build -buildmode=pie -trimpath -ldflags $flags -o $output $package
     if ($LASTEXITCODE -ne 0) { throw "Android $($p.Arch) build failed with exit code $LASTEXITCODE" }
-    if (-not $APK) { Copy-Item -LiteralPath $output -Destination "dist/gosshd-agent-$Version-android-$($p.Arch)" }
+    if (-not $APK) { Copy-Item -LiteralPath $output -Destination "dist/linksphere-agent-$Version-android-$($p.Arch)" }
   }
 } finally {
   foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }

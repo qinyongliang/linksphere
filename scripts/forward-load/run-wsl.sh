@@ -11,8 +11,8 @@ export GOFLAGS=-mod=readonly
 out="$HOME/.cache/gosshd-forward-validation/bin"
 mkdir -p "$out"
 cd "$repo"
-CGO_ENABLED=0 go build -p 2 -o "$out/server" ./cmd/gosshd-server
-CGO_ENABLED=0 go build -p 2 -o "$out/agent" ./cmd/gosshd-agent
+CGO_ENABLED=0 go build -p 2 -o "$out/server" ./cmd/linksphere-server
+CGO_ENABLED=0 go build -p 2 -o "$out/agent" ./cmd/linksphere-agent
 CGO_ENABLED=0 go build -p 2 -o "$out/backend" ./scripts/forward-load/backend
 python3 -m py_compile "$script_dir/runner.py"
 exec bash "$script_dir/network.sh" "$out/server" "$out/agent" "$@" --backend-binary "$out/backend"

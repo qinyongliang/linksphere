@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 const read = p => readFile(new URL('../'+p, import.meta.url), 'utf8');
 test('visible service and setup copy uses LinkSphere', async()=>{
-  const agent = await read('cmd/gosshd-agent/main.go');
+  const agent = await read('cmd/linksphere-agent/main.go');
   assert.match(agent,/public LinkSphere server URL/);
   const install = await read('internal/server/api_agents.go');
   assert.match(install,/Description=LinkSphere Agent/);
@@ -14,7 +14,7 @@ test('visible service and setup copy uses LinkSphere', async()=>{
   assert.doesNotMatch(await read('docs/android-accessibility.md'),/GOSSHD Agent/);
 });
 test('branding retains existing service, environment and Android identity contracts',async()=>{
-  assert.match(await read('internal/server/api_agents.go'),/ExecStart=\/usr\/local\/bin\/gosshd-agent/);
+  assert.match(await read('internal/server/api_agents.go'),/ExecStart=\/usr\/local\/bin\/linksphere-agent/);
   assert.match(await read('scripts/android-desktop/accessibility.sh'),/export GOSSHD_ANDROID_BACKEND=accessibility/);
   assert.match(await read('client/android-desktop/src/main/AndroidManifest.xml'),/package="com.gosshd.desktop"/);
   assert.match(await read('docs/branding-compatibility.md'),/aliases/);

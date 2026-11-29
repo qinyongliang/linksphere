@@ -25,6 +25,6 @@ for arch in armv7 arm64; do
     CC="\"$clang\" --target=$target" \
     go build -buildmode=pie -trimpath \
       -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384 -X main.version=$version" \
-      -o "$dir/gosshd-desktop-mcp" ./cmd/gosshd-desktop-mcp
+      -o "$dir/gosshd-desktop-mcp" ./cmd/linksphere-desktop-mcp
   cp docs/desktop-mcp.md docs/android-desktop-mcp.md "$dir/"
 done

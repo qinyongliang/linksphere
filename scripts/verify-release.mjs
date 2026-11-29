@@ -10,7 +10,7 @@ const metadata=await fetch(`https://api.github.com/repos/${repository}/releases/
 if(!metadata.ok)throw new Error('Release metadata unavailable: '+metadata.status);
 const release=await metadata.json();
 const assets=new Map(release.assets.map(asset=>[asset.name,asset]));
-const required=[`LinkSphere-Setup-${tag}-windows-amd64.exe`,`LinkSphere-${tag}-windows-amd64-portable.zip`,...['linux-amd64','linux-arm64','darwin-amd64','darwin-arm64'].map(platform=>`gosshd-${tag}-${platform}.tar.gz`),`gosshd-${tag}-windows-amd64.zip`];
+const required=[`LinkSphere-Setup-${tag}-windows-amd64.exe`,`LinkSphere-${tag}-windows-amd64-portable.zip`,...['linux-amd64','linux-arm64','darwin-amd64','darwin-arm64'].map(platform=>`linksphere-${tag}-${platform}.tar.gz`),`linksphere-${tag}-windows-amd64.zip`];
 for(const name of required)if(!assets.has(name))throw new Error('Missing required package: '+name);
 const expected=new Map();
 for(const asset of assets.values()){
@@ -27,7 +27,7 @@ for(const asset of assets.values()){
 }
 let verified=0;
 for(const asset of assets.values()){
- if(!/\.(?:exe|zip|tar\.gz|apk)$/.test(asset.name)&&!asset.name.startsWith(`gosshd-agent-${tag}-`))continue;
+ if(!/\.(?:exe|zip|tar\.gz|apk)$/.test(asset.name)&&!asset.name.startsWith(`linksphere-agent-${tag}-`))continue;
  const checksum=expected.get(asset.name);
  if(!checksum)throw new Error('Package has no published SHA256: '+asset.name);
  const response=await fetch(asset.browser_download_url,{signal:AbortSignal.timeout(180000)});
