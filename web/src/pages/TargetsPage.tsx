@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { CheckSquare, ChevronDown, ChevronRight, Copy, Edit3, Folder, FolderPlus, KeyRound, Move, Play, Plus, Search, Settings, Square, TerminalSquare, Trash2 } from "lucide-react";
+import { CheckSquare, ChevronDown, ChevronRight, Copy, Edit3, Eye, Folder, FolderPlus, KeyRound, Move, Play, Plus, Search, Settings, Share2, Square, TerminalSquare, Trash2 } from "lucide-react";
 import { type CSSProperties, type FormEvent, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
@@ -10,7 +10,7 @@ import { AgentInstallGuide } from "../components/AgentInstallGuide";
 import { TemporarySSHAuthorizationsModal } from "../components/TemporarySSHAuthorizationsModal";
 import { useI18n } from "../i18n";
 import { formSubmit, formValues } from "../lib/forms";
-import type { ConsoleData, Target, TargetFolder } from "../types";
+import type { ConsoleData, Target, TargetFolder, TargetPermissions, TargetShare } from "../types";
 import { splitTags, tagColor, targetEndpoint } from "../utils";
 
 let connectWindowRef: Window | null = null;
@@ -245,7 +245,7 @@ function TargetTree({
   onSelectMany: (ids: string[], checked: boolean) => void;
 }) {
   const roots = folders.filter((folder) => !folder.parent_id);
-  const rootTargets = targets.filter((target) => !target.folder_id);
+  const rootTargets = targets.filter((target) => target.shared || !target.folder_id);
   return <div className="target-tree">
     {roots.map((folder) => <FolderNode key={folder.id} data={data} folder={folder} folders={folders} targets={targets} collapsed={collapsed} onToggle={onToggle} onNewFolder={onNewFolder} onMove={onMove} onOpen={onOpen} onEdit={onEdit} onDelete={onDelete} deleting={deleting} selecting={selecting} selected={selected} onSelect={onSelect} onSelectMany={onSelectMany} />)}
     {rootTargets.map((target) => <TargetTreeRow key={target.id} data={data} target={target} onOpen={onOpen} onEdit={onEdit} onDelete={onDelete} deleting={deleting} selecting={selecting} selected={selected.has(target.id)} onSelect={() => onSelect(target.id)} />)}
@@ -278,7 +278,7 @@ function FolderNode(props: {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const rename = useMutation({ mutationFn: (value: string) => api.updateTargetFolder(props.folder.id, { name: value }), onSuccess: async () => { setEditingName(false); await queryClient.invalidateQueries(); }, onError: () => undefined });
   const children = props.folders.filter((folder) => folder.parent_id === props.folder.id);
-  const targets = props.targets.filter((target) => target.folder_id === props.folder.id);
+  const targets = props.targets.filter((target) => !target.shared && target.folder_id === props.folder.id);
   const collapsed = props.collapsed.has(props.folder.id);
   const folderTargetIDs = targetIDsInFolder(props.folder.id, props.data);
   const folderChecked = folderTargetIDs.length > 0 && folderTargetIDs.every((id) => props.selected.has(id));
@@ -309,29 +309,36 @@ function FolderNode(props: {
 function TargetTreeRow({ data, target, onOpen, onEdit, onDelete, deleting, selecting, selected, onSelect }: { data: ConsoleData; target: Target; onOpen: (id: string) => void; onEdit: (id: string) => void; onDelete: (target: Target) => void; deleting: boolean; selecting: boolean; selected: boolean; onSelect: () => void }) {
   const { t } = useI18n();
   const [moving, setMoving] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [temporaryAuthorizationsOpen, setTemporaryAuthorizationsOpen] = useState(false);
   const credential = data.credentials.find((item) => item.id === target.credential_id);
+  const shared = Boolean(target.shared);
+  const canShareTarget = !shared && (data.user.is_system_admin || ((data.activeOrg.role === "owner" || data.activeOrg.role === "admin") && target.owner_id === data.activeOrg.id));
   return <div className="target-tree-row">
     <div className="target-tree-main">
-      {selecting && <button type="button" className="tree-check" onClick={onSelect}>{selected ? <CheckSquare /> : <Square />}</button>}
+      {selecting && !shared && <button type="button" className="tree-check" onClick={onSelect}>{selected ? <CheckSquare /> : <Square />}</button>}
       {target.target_type === "agent" ? <TerminalSquare /> : <TerminalSquare />}
-      <span><strong>{target.name}</strong><code>{target.alias}</code></span>
+      <span><strong>{target.name}</strong><code>{target.alias}</code>{shared && <small className="shared-target-label">{t("serviceSharedFrom").replace("{0}", target.owner_organization_name || t("serviceSharedOrganization"))}</small>}</span>
     </div>
     <span>{target.target_type === "agent" ? t("privateNode") : targetEndpoint(target)}</span>
     <span>{credential ? credential.name : (target.auth_type === "private_key" ? t("serviceAuthPrivateKey") : t("serviceAuthPassword"))}</span>
     <TagList target={target} />
     <span className="inline-actions">
       <button type="button" className="button-link" title={t("connect")} aria-label={t("connect")} onClick={() => onOpen(target.id)}><TerminalSquare /><span>{t("connect")}</span></button>
-      <CopyButton value={`ssh -p ${data.runtime.ssh_port || 22} ${target.alias}@${data.runtime.ssh_host || location.hostname}`} label={t("commonCopy")} />
+      {(!shared || target.permissions?.allow_ssh) && <CopyButton value={`ssh -p ${data.runtime.ssh_port || 22} ${target.alias}@${data.runtime.ssh_host || location.hostname}`} label={t("commonCopy")} />}
       <ActionMenu label={t("commonMore")}>
-        <button type="button" onClick={() => onEdit(target.id)}><Edit3 />{t("commonEdit")}</button>
-        <button type="button" onClick={() => setTemporaryAuthorizationsOpen(true)}><KeyRound />{t("temporarySSHAuthorizationsMenu")}</button>
-        <button type="button" onClick={() => setMoving(true)}><Move />{t("serviceBatchMove")}</button>
-        <button type="button" className="danger" onClick={() => onDelete(target)} disabled={deleting}><Trash2 />{t("commonDelete")}</button>
+        {shared ? <button type="button" onClick={() => onEdit(target.id)}><Eye />{t("serviceSharedDetails")}</button> : <>
+          <button type="button" onClick={() => onEdit(target.id)}><Edit3 />{t("commonEdit")}</button>
+          {canShareTarget && <button type="button" onClick={() => setSharing(true)}><Share2 />{t("serviceShare")}</button>}
+          <button type="button" onClick={() => setTemporaryAuthorizationsOpen(true)}><KeyRound />{t("temporarySSHAuthorizationsMenu")}</button>
+          <button type="button" onClick={() => setMoving(true)}><Move />{t("serviceBatchMove")}</button>
+          <button type="button" className="danger" onClick={() => onDelete(target)} disabled={deleting}><Trash2 />{t("commonDelete")}</button>
+        </>}
       </ActionMenu>
     </span>
-    {moving && <TargetMoveCopyModal data={data} targetIDs={[target.id]} action="move" onClose={() => setMoving(false)} />}
-    {temporaryAuthorizationsOpen && <TemporarySSHAuthorizationsModal target={target} runtime={data.runtime} onClose={() => setTemporaryAuthorizationsOpen(false)} />}
+    {!shared && moving && <TargetMoveCopyModal data={data} targetIDs={[target.id]} action="move" onClose={() => setMoving(false)} />}
+    {!shared && temporaryAuthorizationsOpen && <TemporarySSHAuthorizationsModal target={target} runtime={data.runtime} onClose={() => setTemporaryAuthorizationsOpen(false)} />}
+    {!shared && sharing && <TargetShareModal target={target} onClose={() => setSharing(false)} />}
   </div>;
 }
 
@@ -607,10 +614,130 @@ function TargetCreateModal({ data, onClose, onEnrollment }: { data: ConsoleData;
 }
 
 function TargetDrawer({ data, target, onClose, onEnrollment, onSaved }: { data: ConsoleData; target: Target; onClose: () => void; onEnrollment: (enrollment: Enrollment) => void; onSaved: () => void }) {
+  if (target.shared) {
+    return <SharedTargetDrawer target={target} onClose={onClose} />;
+  }
   if (target.target_type === "agent") {
     return <PrivateNodeDrawer data={data} target={target} onClose={onClose} onEnrollment={onEnrollment} onSaved={onSaved} />;
   }
   return <DirectTargetDrawer data={data} target={target} onClose={onClose} onSaved={onSaved} />;
+}
+
+const targetPermissionFields: Array<{ key: keyof TargetPermissions; label: string }> = [
+  { key: "allow_ssh", label: "serviceShareAllowSSH" },
+  { key: "allow_web_terminal", label: "serviceShareAllowWebTerminal" },
+  { key: "allow_file_transfer", label: "serviceShareAllowFileTransfer" },
+  { key: "allow_port_forward", label: "serviceShareAllowPortForward" },
+  { key: "allow_desktop", label: "serviceShareAllowDesktop" },
+];
+
+function defaultTargetPermissions(): TargetPermissions {
+  return {
+    allow_ssh: true,
+    allow_web_terminal: true,
+    allow_file_transfer: false,
+    allow_port_forward: false,
+    allow_desktop: false,
+  };
+}
+
+function targetSharePermissions(share: TargetShare): TargetPermissions {
+  return {
+    allow_ssh: share.allow_ssh,
+    allow_web_terminal: share.allow_web_terminal,
+    allow_file_transfer: share.allow_file_transfer,
+    allow_port_forward: share.allow_port_forward,
+    allow_desktop: share.allow_desktop,
+  };
+}
+
+function SharedTargetDrawer({ target, onClose }: { target: Target; onClose: () => void }) {
+  const { t } = useI18n();
+  return <Drawer title={target.name} subtitle={t("serviceSharedFrom").replace("{0}", target.owner_organization_name || t("serviceSharedOrganization"))} onClose={onClose}>
+    <section className="section-block embedded">
+      <h3>{t("serviceSharedDetails")}</h3>
+      <div className="grid two">
+        <Field label={t("serviceAlias")} name="shared_alias" defaultValue={target.alias} disabled />
+        <Field label={t("targetHost")} name="shared_host" defaultValue={target.host} disabled />
+        <Field label={t("targetPort")} name="shared_port" defaultValue={String(target.port || 22)} disabled />
+        <Field label={t("serviceRemoteUser")} name="shared_user" defaultValue={target.remote_username} disabled />
+      </div>
+      <TagList target={target} />
+    </section>
+    <section className="section-block embedded">
+      <h3>{t("serviceSharedPermissions")}</h3>
+      <div className="share-permission-list">
+        {targetPermissionFields.map((field) => <span key={field.key} className={target.permissions?.[field.key] ? "badge success" : "badge danger"}>{t(field.label)}</span>)}
+      </div>
+    </section>
+  </Drawer>;
+}
+
+function TargetShareModal({ target, onClose }: { target: Target; onClose: () => void }) {
+  const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const shares = useQuery({ queryKey: ["target-shares", target.id], queryFn: () => api.targetShares(target.id) });
+  const options = useQuery({ queryKey: ["target-share-options", target.id], queryFn: () => api.targetShareOptions(target.id) });
+  const [draft, setDraft] = useState<Record<string, TargetPermissions | undefined>>({});
+  useEffect(() => {
+    setDraft(Object.fromEntries((shares.data?.shares || []).map((share) => [share.organization_id, targetSharePermissions(share)])));
+  }, [shares.data]);
+  const save = useMutation({
+    mutationFn: async () => {
+      const existing = new Set((shares.data?.shares || []).map((share) => share.organization_id));
+      for (const org of options.data?.organizations || []) {
+        const permissions = draft[org.id];
+        if (permissions) {
+          await api.putTargetShare(target.id, org.id, permissions);
+        } else if (existing.has(org.id)) {
+          await api.deleteTargetShare(target.id, org.id);
+        }
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["targets"] }),
+        queryClient.invalidateQueries({ queryKey: ["target-shares", target.id] }),
+      ]);
+      onClose();
+    },
+  });
+  const toggleOrganization = (orgID: string, checked: boolean) => {
+    setDraft((current) => ({ ...current, [orgID]: checked ? defaultTargetPermissions() : undefined }));
+  };
+  const togglePermission = (orgID: string, key: keyof TargetPermissions) => {
+    setDraft((current) => {
+      const permissions = current[orgID];
+      if (!permissions) return current;
+      const next = { ...permissions, [key]: !permissions[key] };
+      if (!Object.values(next).some(Boolean)) return current;
+      return { ...current, [orgID]: next };
+    });
+  };
+  return <Modal title={t("serviceShareTitle")} onClose={onClose} wide closeOnEscape={false}>
+    <form className="stack" onSubmit={(event) => { event.preventDefault(); save.mutate(); }}>
+      <p className="muted">{t("serviceShareBody")}</p>
+      <ErrorMessage error={shares.error || options.error || save.error} />
+      {!shares.data || !options.data ? <p className="muted">{t("loading")}</p> : !(options.data.organizations || []).length ? <Empty title={t("serviceShareEmpty")} body={t("serviceShareEmptyBody")} /> : <div className="target-share-list">
+        {(options.data.organizations || []).map((org) => {
+          const permissions = draft[org.id];
+          return <article className="target-share-row" key={org.id}>
+            <label className="toggle-row target-share-org">
+              <input type="checkbox" checked={Boolean(permissions)} onChange={(event) => toggleOrganization(org.id, event.target.checked)} />
+              <span><strong>{org.name}</strong><small>{org.slug}</small></span>
+            </label>
+            {permissions && <div className="share-permission-grid">
+              {targetPermissionFields.map((field) => <label className="toggle-row" key={field.key}>
+                <input type="checkbox" checked={permissions[field.key]} onChange={() => togglePermission(org.id, field.key)} />
+                <span>{t(field.label)}</span>
+              </label>)}
+            </div>}
+          </article>;
+        })}
+      </div>}
+      <ModalActions onCancel={onClose} submit={save.isPending ? t("loading") : t("serviceShareSave")} pending={save.isPending} />
+    </form>
+  </Modal>;
 }
 
 function DirectTargetDrawer({ data, target, onClose, onSaved }: { data: ConsoleData; target: Target; onClose: () => void; onSaved: () => void }) {
@@ -794,6 +921,7 @@ function targetFoldersWithResults(targets: Target[], folders: TargetFolder[]) {
 }
 
 function targetFolderPath(target: Target, folders: TargetFolder[]) {
+  if (target.shared) return "";
   const folder = folders.find((item) => item.id === target.folder_id);
   return folder ? targetFolderName(folder, folders) : "";
 }
@@ -817,7 +945,7 @@ function selectedTargets(selected: Set<string>, data: ConsoleData) {
 
 function targetIDsInFolder(folderID: string, data: ConsoleData) {
   const folderIDs = folderIDsInSubtree(folderID, data.targetFolders);
-  return data.targets.filter((target) => target.folder_id && folderIDs.has(target.folder_id)).map((target) => target.id);
+  return data.targets.filter((target) => !target.shared && target.folder_id && folderIDs.has(target.folder_id)).map((target) => target.id);
 }
 
 function folderIDsInSubtree(folderID: string, folders: TargetFolder[]) {

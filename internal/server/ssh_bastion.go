@@ -75,6 +75,10 @@ func (a *App) resolveBastionTarget(ctx context.Context, userID, alias string) (s
 	if err := a.ensureServices(ctx); err != nil {
 		return store.SSHTarget{}, err
 	}
+	user, err := a.store.Repository().GetUser(ctx, userID)
+	if err != nil {
+		return store.SSHTarget{}, err
+	}
 	personal, err := a.store.Repository().GetPersonalOrganizationForUser(ctx, userID)
 	if err != nil {
 		return store.SSHTarget{}, err
@@ -89,7 +93,7 @@ func (a *App) resolveBastionTarget(ctx context.Context, userID, alias string) (s
 				if err := a.validateTargetAgent(ctx, target.OwnerType, target.OwnerID, target.TargetType, target.AgentID); err != nil {
 					return store.SSHTarget{}, err
 				}
-				visible, err := a.store.Repository().UserCanAccessTarget(ctx, userID, target.ID)
+				visible, err := a.targetVisibleToUser(ctx, target, user)
 				if err != nil || !visible {
 					continue
 				}
@@ -102,6 +106,7 @@ func (a *App) resolveBastionTarget(ctx context.Context, userID, alias string) (s
 		return store.SSHTarget{}, err
 	}
 	var matches []store.SSHTarget
+	seen := map[string]bool{}
 	for _, org := range orgs {
 		if org.ID == personal.ID {
 			continue
@@ -115,12 +120,34 @@ func (a *App) resolveBastionTarget(ctx context.Context, userID, alias string) (s
 				if err := a.validateTargetAgent(ctx, target.OwnerType, target.OwnerID, target.TargetType, target.AgentID); err != nil {
 					return store.SSHTarget{}, err
 				}
-				visible, err := a.store.Repository().UserCanAccessTarget(ctx, userID, target.ID)
+				visible, err := a.targetVisibleToUser(ctx, target, user)
 				if err != nil || !visible {
 					continue
 				}
+				if seen[target.ID] {
+					continue
+				}
+				seen[target.ID] = true
 				matches = append(matches, target)
 			}
+		}
+		sharedTargets, err := a.store.Repository().ListSSHTargetsFiltered(ctx, store.SSHTargetFilter{SharedToOrganizationID: org.ID})
+		if err != nil {
+			return store.SSHTarget{}, err
+		}
+		for _, target := range sharedTargets {
+			if target.Alias != alias || seen[target.ID] {
+				continue
+			}
+			if err := a.validateTargetAgent(ctx, target.OwnerType, target.OwnerID, target.TargetType, target.AgentID); err != nil {
+				return store.SSHTarget{}, err
+			}
+			visible, err := a.targetVisibleToUser(ctx, target, user)
+			if err != nil || !visible {
+				continue
+			}
+			seen[target.ID] = true
+			matches = append(matches, target)
 		}
 	}
 	if len(matches) == 0 {

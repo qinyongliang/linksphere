@@ -64,7 +64,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (store.User
 	if err := bcrypt.CompareHashAndPassword(user.PasswordHash, []byte(password)); err != nil {
 		return store.User{}, "", ErrInvalidCredentials
 	}
-	if user.DisabledAt != nil {
+	if user.DisabledAt != nil || user.DeletedAt != nil {
 		return store.User{}, "", ErrInvalidCredentials
 	}
 	token, err := s.createSession(ctx, user.ID)
@@ -102,7 +102,7 @@ func (s *Service) UserForSession(ctx context.Context, token string) (store.User,
 	if err != nil {
 		return store.User{}, err
 	}
-	if user.DisabledAt != nil {
+	if user.DisabledAt != nil || user.DeletedAt != nil {
 		_ = s.repo.DeleteSessionByTokenHash(ctx, tokenHash(token))
 		return store.User{}, store.ErrNotFound
 	}

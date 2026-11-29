@@ -26,6 +26,8 @@ import type {
   Runtime,
   NetInfo,
   Target,
+  TargetPermissions,
+  TargetShare,
   TemporarySSHAuthorization,
   BatchCommandHistory,
   SSHCredential,
@@ -98,6 +100,12 @@ export const api = {
   deleteMCPToken: (id: string) => request<void>(`/api/mcp-tokens/${id}`, { method: "DELETE" }),
 
   targets: (owner: Owner) => request<{ targets: Target[] }>(`/api/targets?${ownerQuery(owner)}`),
+  targetShares: (targetID: string) => request<{ shares: TargetShare[] }>(`/api/targets/${targetID}/shares`),
+  targetShareOptions: (targetID: string) => request<{ organizations: Organization[] }>(`/api/targets/${targetID}/share-options`),
+  putTargetShare: (targetID: string, organizationID: string, body: TargetPermissions) =>
+    request<{ share: TargetShare }>(`/api/targets/${targetID}/shares/${organizationID}`, put(body)),
+  deleteTargetShare: (targetID: string, organizationID: string) =>
+    request<void>(`/api/targets/${targetID}/shares/${organizationID}`, { method: "DELETE" }),
   createTarget: (body: Record<string, unknown>) => request<{ target: Target }>("/api/targets", post(body)),
   copyTarget: (id: string) => request<{ target: Target }>(`/api/targets/${id}/copy`, post({})),
   updateTarget: (id: string, body: Record<string, unknown>) => request<{ target: Target }>(`/api/targets/${id}`, patch(body)),
@@ -187,6 +195,8 @@ export const api = {
   adminOrgMembers: (orgID: string) => request<{ members: Member[] }>(`/api/admin/orgs/${orgID}/members`),
   adminUpdateOrgMember: (orgID: string, userID: string, body: Record<string, unknown>) =>
     request<void>(`/api/admin/orgs/${orgID}/members/${userID}`, patch(body)),
+  adminRemoveOrgMember: (orgID: string, userID: string) =>
+    request<void>(`/api/admin/orgs/${orgID}/members/${userID}`, { method: "DELETE" }),
   adminTransferOrgOwner: (orgID: string, userID: string) => request<void>(`/api/admin/orgs/${orgID}/transfer-owner`, post({ user_id: userID })),
 
   targetTerminalURL: (targetID: string, cols: number, rows: number, sessionID = "") => terminalURL(`/api/targets/${targetID}/terminal/ws`, cols, rows, sessionID),

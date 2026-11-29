@@ -31,6 +31,7 @@ const (
 	RequestSystem      = "system"
 	RequestSFTP        = "sftp"
 	RequestForward     = "forward"
+	RequestDesktop     = "desktop"
 
 	DefaultLLMPromptTitle   = "Default SSH Command Review"
 	DefaultLLMPromptContent = "You are reviewing an SSH command for a bastion host. Respond with JSON only: {\"allow\":true|false,\"reason\":\"short reason\"}. When allow is true, reason may be omitted or empty. When allow is false, include a short reason. Do not output chain-of-thought, analysis, or reasoning steps. Deny destructive, privilege-escalation, persistence, credential-exfiltration, and unclear high-risk commands unless there is an explicit safe operational reason."
@@ -46,6 +47,7 @@ type User struct {
 	IsSystemAdmin bool
 	AuthProvider  string
 	DisabledAt    *time.Time
+	DeletedAt     *time.Time
 	CreatedAt     time.Time
 }
 
@@ -150,6 +152,71 @@ type SSHTarget struct {
 	CreatedBy       string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+}
+
+type TargetShare struct {
+	ID                string
+	TargetID          string
+	OrganizationID    string
+	AllowSSH          bool
+	AllowWebTerminal  bool
+	AllowFileTransfer bool
+	AllowPortForward  bool
+	AllowDesktop      bool
+	CreatedBy         string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+type TargetSharePermissions struct {
+	AllowSSH          bool
+	AllowWebTerminal  bool
+	AllowFileTransfer bool
+	AllowPortForward  bool
+	AllowDesktop      bool
+}
+
+type TargetAccess struct {
+	Full        bool
+	Shared      bool
+	Permissions TargetSharePermissions
+}
+
+func (a TargetAccess) Visible() bool {
+	return a.Full || (a.Shared && a.Permissions.Any())
+}
+
+func (a TargetAccess) Allows(requestType string) bool {
+	if a.Full {
+		return true
+	}
+	if !a.Shared {
+		return false
+	}
+	return a.Permissions.Allows(requestType)
+}
+
+func (p TargetSharePermissions) Any() bool {
+	return p.AllowSSH || p.AllowWebTerminal || p.AllowFileTransfer || p.AllowPortForward || p.AllowDesktop
+}
+
+func (p TargetSharePermissions) Allows(requestType string) bool {
+	switch requestType {
+	case RequestExec, RequestShell:
+		return p.AllowSSH
+	case RequestWebTerminal:
+		return p.AllowWebTerminal
+	case RequestSFTP:
+		return p.AllowFileTransfer
+	case RequestForward:
+		return p.AllowPortForward
+	case RequestSystem:
+		return p.AllowSSH || p.AllowWebTerminal
+	case RequestDesktop:
+		return p.AllowDesktop
+	default:
+		return false
+	}
 }
 
 type SSHCredential struct {
@@ -465,6 +532,17 @@ type CreateSSHTargetParams struct {
 	CreatedBy       string
 }
 
+type UpsertTargetShareParams struct {
+	TargetID          string
+	OrganizationID    string
+	AllowSSH          bool
+	AllowWebTerminal  bool
+	AllowFileTransfer bool
+	AllowPortForward  bool
+	AllowDesktop      bool
+	CreatedBy         string
+}
+
 type UpdateSSHTargetParams struct {
 	Name              string
 	Alias             string
@@ -485,9 +563,10 @@ type UpdateSSHTargetParams struct {
 }
 
 type SSHTargetFilter struct {
-	OwnerType string
-	OwnerID   string
-	Tags      []string
+	OwnerType              string
+	OwnerID                string
+	SharedToOrganizationID string
+	Tags                   []string
 }
 
 type CreateSSHCredentialParams struct {

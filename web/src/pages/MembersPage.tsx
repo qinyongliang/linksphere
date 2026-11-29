@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, UserPlus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { CommandBox, ErrorMessage, Field, Modal, ModalActions, Panel, Select, SimpleTable, Toolbar, UserCell } from "../components/ui";
+import { CommandBox, ConfirmDialog, ErrorMessage, Field, Modal, ModalActions, Panel, Select, SimpleTable, Toolbar, UserCell } from "../components/ui";
 import { useI18n } from "../i18n";
 import { formSubmit, formatDate, roleText, sortMembers } from "../lib/forms";
 import type { ConsoleData } from "../types";
@@ -12,6 +12,7 @@ export function MembersPage({ data }: { data: ConsoleData }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"role" | "name" | "newest">("role");
   const [modal, setModal] = useState<"" | "add" | "groups" | "invite" | "transfer">("");
+  const [kickMember, setKickMember] = useState<ConsoleData["members"][number] | null>(null);
   const [inviteCode, setInviteCode] = useState("");
   const [neverExpires, setNeverExpires] = useState(true);
   const [groupTargets, setGroupTargets] = useState<Record<string, string[]>>({});
@@ -23,6 +24,13 @@ export function MembersPage({ data }: { data: ConsoleData }) {
     onSuccess: async () => queryClient.invalidateQueries(),
   });
   const update = useMutation({ mutationFn: ({ userID, role }: { userID: string; role: string }) => api.updateOrgMember(data.activeOrg.id, userID, { role }), onSuccess: async () => queryClient.invalidateQueries() });
+  const remove = useMutation({
+    mutationFn: (userID: string) => api.removeOrgMember(data.activeOrg.id, userID),
+    onSuccess: async () => {
+      setKickMember(null);
+      await queryClient.invalidateQueries();
+    },
+  });
   const transfer = useMutation({ mutationFn: (body: Record<string, string>) => api.transferOrgOwner(data.activeOrg.id, body.user_id), onSuccess: async () => { setModal(""); await queryClient.invalidateQueries(); } });
   const invite = useMutation({
     mutationFn: (body: Record<string, string>) => api.invite(data.activeOrg.id, {
@@ -35,6 +43,7 @@ export function MembersPage({ data }: { data: ConsoleData }) {
     setGroupTargets(Object.fromEntries(data.groups.map((item) => [item.id, item.target_ids || []])));
   }, [data.groups]);
   const canInvite = !data.activeOrg.is_personal && (data.activeOrg.role === "owner" || data.activeOrg.role === "admin");
+  const canManage = canInvite;
   const openInvite = () => {
     invite.reset();
     setInviteCode("");
@@ -46,9 +55,9 @@ export function MembersPage({ data }: { data: ConsoleData }) {
       <section className="resource-head members-head">
         <div className="resource-actions">
           {canInvite && <button type="button" onClick={openInvite}><UserPlus />{t("orgInviteCreate")}</button>}
-          <button type="button" onClick={() => setModal("groups")}>{t("membersGroups")}</button>
-          <button type="button" onClick={() => setModal("transfer")}>{t("membersTransfer")}</button>
-          <button type="button" className="primary" onClick={() => setModal("add")}><Plus />{t("addMember")}</button>
+          {canManage && <button type="button" onClick={() => setModal("groups")}>{t("membersGroups")}</button>}
+          {data.activeOrg.role === "owner" && <button type="button" onClick={() => setModal("transfer")}>{t("membersTransfer")}</button>}
+          {canManage && <button type="button" className="primary" onClick={() => setModal("add")}><Plus />{t("addMember")}</button>}
         </div>
       </section>
       <div className="member-access-summary">
@@ -63,16 +72,21 @@ export function MembersPage({ data }: { data: ConsoleData }) {
           <option value="newest">{t("membersSortNewest")}</option>
         </select>
       </Toolbar>
+      <ErrorMessage error={update.error || remove.error} />
       <Panel title={t("members")} subtitle={t("membersCannotOwnerAgain")} className="members-table-panel">
-        <SimpleTable headers={[t("auditTableUser"), t("commonRole"), t("membersJoinedAt"), t("commonActions")]} rows={members.map((member) => [
-          <UserCell member={member} />,
-          roleText(member.role, t),
-          formatDate(member.created_at || member.joined_at),
-          member.role === "owner" ? <span className="badge info">{t("roleOwner")}</span> : <span className="inline-actions">
-            <button type="button" onClick={() => update.mutate({ userID: member.user_id, role: "admin" })}>{t("roleAdmin")}</button>
-            <button type="button" onClick={() => update.mutate({ userID: member.user_id, role: "member" })}>{t("roleMember")}</button>
-          </span>,
-        ])} />
+        <SimpleTable headers={[t("auditTableUser"), t("commonRole"), t("membersJoinedAt"), t("commonActions")]} rows={members.map((member) => {
+          const canKick = canManage && member.user_id !== data.user.id;
+          return [
+            <UserCell member={member} />,
+            roleText(member.role, t),
+            formatDate(member.created_at || member.joined_at),
+            member.role === "owner" ? <span className="badge info">{t("roleOwner")}</span> : canManage ? <span className="inline-actions">
+              <button type="button" onClick={() => update.mutate({ userID: member.user_id, role: "admin" })}>{t("roleAdmin")}</button>
+              <button type="button" onClick={() => update.mutate({ userID: member.user_id, role: "member" })}>{t("roleMember")}</button>
+              {canKick && <button type="button" className="danger" onClick={() => setKickMember(member)}>{t("membersRemove")}</button>}
+            </span> : roleText(member.role, t),
+          ];
+        })} />
       </Panel>
       {modal === "add" && <Modal title={t("membersAddTitle")} onClose={() => setModal("")} closeOnEscape={false}>
         <form className="grid two" onSubmit={(event) => formSubmit(event, (body) => add.mutate(body))}>
@@ -114,6 +128,7 @@ export function MembersPage({ data }: { data: ConsoleData }) {
           <ErrorMessage error={transfer.error} /><ModalActions onCancel={() => setModal("")} submit={transfer.isPending ? t("loading") : t("membersTransfer")} />
         </form>
       </Modal>}
+      {kickMember && <ConfirmDialog title={t("membersRemoveTitle")} body={t("membersRemoveConfirm")} confirmLabel={t("membersRemove")} danger onConfirm={() => remove.mutate(kickMember.user_id)} onClose={() => setKickMember(null)} />}
     </>
   );
 }

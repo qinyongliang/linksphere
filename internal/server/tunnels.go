@@ -177,7 +177,7 @@ func (m *tunnelManager) reconcile() {
 		}
 		if t.Enabled {
 			user, e := repo.GetUser(m.ctx, t.OperatorID())
-			if e == nil && user.DisabledAt == nil {
+			if e == nil && user.DisabledAt == nil && user.DeletedAt == nil {
 				e = m.app.validateTunnel(m.ctx, user, t.OrganizationID, t.TunnelConfig)
 			} else if e == nil {
 				e = errors.New("tunnel operator is disabled")
@@ -288,7 +288,7 @@ func (m *tunnelManager) start(r *tunnelRun) {
 		}
 	}()
 	user, err := m.app.store.Repository().GetUser(r.ctx, r.config.OperatorID())
-	if err == nil && user.DisabledAt != nil {
+	if err == nil && (user.DisabledAt != nil || user.DeletedAt != nil) {
 		err = errors.New("tunnel operator is disabled")
 	}
 	if err == nil {

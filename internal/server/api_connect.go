@@ -1816,17 +1816,14 @@ func (a *App) targetForUser(ctx context.Context, targetID string, user store.Use
 	if err != nil {
 		return store.SSHTarget{}, err
 	}
-	if _, _, err := a.resolveOwner(ctx, target.OwnerType, target.OwnerID, user.ID); err != nil {
-		return store.SSHTarget{}, err
-	}
 	if err := a.validateTargetAgent(ctx, target.OwnerType, target.OwnerID, target.TargetType, target.AgentID); err != nil {
 		return store.SSHTarget{}, err
 	}
-	visible, err := a.targetVisibleToUser(ctx, target, user)
+	access, err := a.targetAccessForUser(ctx, target, user)
 	if err != nil {
 		return store.SSHTarget{}, err
 	}
-	if !visible {
+	if !access.Visible() {
 		return store.SSHTarget{}, errOwnerAccess
 	}
 	return target, nil

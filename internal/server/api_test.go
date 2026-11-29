@@ -191,7 +191,7 @@ func TestAPIAdminOrganizationsExcludePersonal(t *testing.T) {
 }
 
 func TestAPIAdminUserDisableEnableAndDelete(t *testing.T) {
-	srv, adminClient, _ := newAPITestServer(t)
+	srv, adminClient, app := newAPITestServer(t)
 	defer srv.Close()
 	postJSON(t, adminClient, srv.URL+"/api/auth/login", map[string]string{
 		"email":    "admin",
@@ -233,6 +233,13 @@ func TestAPIAdminUserDisableEnableAndDelete(t *testing.T) {
 	getJSON(t, adminClient, srv.URL+"/api/admin/users", http.StatusOK, &users)
 	if user := findAPIUser(users.Users, regularUser.User.ID); user != nil {
 		t.Fatalf("deleted user should not be listed: %+v", users.Users)
+	}
+	stored, err := app.store.Repository().GetUser(context.Background(), regularUser.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.DeletedAt == nil || stored.DisabledAt == nil {
+		t.Fatalf("deleted user should be retained with soft-delete flags: %#v", stored)
 	}
 }
 
@@ -486,6 +493,161 @@ func TestAPIOrganizationMemberRoleAndOwnerTransfer(t *testing.T) {
 	getJSON(t, alice, srv.URL+"/api/orgs/"+org.Organization.ID+"/members", http.StatusOK, &members)
 	if !hasMemberRole(members.Members, bobUser.User.ID, store.RoleOwner) || !hasMemberRole(members.Members, aliceUser.User.ID, store.RoleAdmin) {
 		t.Fatalf("owner transfer roles mismatch: %+v", members)
+	}
+}
+
+func TestAPIOrganizationAdminsCanRemoveMembers(t *testing.T) {
+	srv, alice, _ := newAPITestServer(t)
+	defer srv.Close()
+	registerForAPI(t, alice, srv.URL, "alice@example.com")
+	var org apiOrganizationResponse
+	postJSON(t, alice, srv.URL+"/api/orgs", map[string]string{"name": "Ops", "slug": "ops-kick"}, http.StatusCreated, &org)
+
+	bob := apiClient(t)
+	bobUser := registerForAPI(t, bob, srv.URL, "bob@example.com")
+	postJSON(t, alice, srv.URL+"/api/orgs/"+org.Organization.ID+"/members", map[string]string{
+		"user_id": bobUser.User.ID,
+		"role":    "member",
+	}, http.StatusOK, nil)
+	deleteJSON(t, bob, srv.URL+"/api/orgs/"+org.Organization.ID+"/members/"+bobUser.User.ID, http.StatusForbidden)
+	deleteJSON(t, alice, srv.URL+"/api/orgs/"+org.Organization.ID+"/members/"+bobUser.User.ID, http.StatusNoContent)
+
+	var members apiOrganizationMembersResponse
+	getJSON(t, alice, srv.URL+"/api/orgs/"+org.Organization.ID+"/members", http.StatusOK, &members)
+	if hasMemberRole(members.Members, bobUser.User.ID, store.RoleMember) {
+		t.Fatalf("removed member still listed: %+v", members)
+	}
+
+	carol := apiClient(t)
+	carolUser := registerForAPI(t, carol, srv.URL, "carol@example.com")
+	postJSON(t, alice, srv.URL+"/api/orgs/"+org.Organization.ID+"/members", map[string]string{
+		"user_id": carolUser.User.ID,
+		"role":    "admin",
+	}, http.StatusOK, nil)
+	adminClient := apiClient(t)
+	postJSON(t, adminClient, srv.URL+"/api/auth/login", map[string]string{
+		"email":    "admin",
+		"password": "admin-pass",
+	}, http.StatusOK, nil)
+	deleteJSON(t, adminClient, srv.URL+"/api/admin/orgs/"+org.Organization.ID+"/members/"+carolUser.User.ID, http.StatusNoContent)
+	getJSON(t, alice, srv.URL+"/api/orgs/"+org.Organization.ID+"/members", http.StatusOK, &members)
+	if hasMemberRole(members.Members, carolUser.User.ID, store.RoleAdmin) {
+		t.Fatalf("system admin removed member still listed: %+v", members)
+	}
+}
+
+func TestAPITargetSharingCapabilities(t *testing.T) {
+	srv, owner, app := newAPITestServer(t)
+	defer srv.Close()
+	registerForAPI(t, owner, srv.URL, "share-owner@example.com")
+	var ownerOrg apiOrganizationResponse
+	postJSON(t, owner, srv.URL+"/api/orgs", map[string]string{"name": "Share Owner", "slug": "share-owner"}, http.StatusCreated, &ownerOrg)
+
+	var target apiTargetResponse
+	postJSON(t, owner, srv.URL+"/api/targets", map[string]any{
+		"owner_type":      "organization",
+		"owner_id":        ownerOrg.Organization.ID,
+		"name":            "shared-node",
+		"alias":           "shared-node",
+		"target_type":     "direct",
+		"host":            "192.0.2.20",
+		"port":            22,
+		"remote_username": "root",
+		"auth_type":       "password",
+		"secret":          "secret",
+	}, http.StatusCreated, &target)
+
+	recipient := apiClient(t)
+	recipientUser := registerForAPI(t, recipient, srv.URL, "share-recipient@example.com")
+	var recipientOrg apiOrganizationResponse
+	postJSON(t, recipient, srv.URL+"/api/orgs", map[string]string{"name": "Share Recipient", "slug": "share-recipient"}, http.StatusCreated, &recipientOrg)
+
+	shareURL := srv.URL + "/api/targets/" + target.Target.ID + "/shares/" + recipientOrg.Organization.ID
+	putJSON(t, recipient, shareURL, map[string]bool{
+		"allow_ssh":           true,
+		"allow_web_terminal":  true,
+		"allow_file_transfer": false,
+		"allow_port_forward":  false,
+		"allow_desktop":       false,
+	}, http.StatusForbidden, nil)
+
+	putJSON(t, owner, shareURL, map[string]bool{
+		"allow_ssh":           true,
+		"allow_web_terminal":  false,
+		"allow_file_transfer": false,
+		"allow_port_forward":  false,
+		"allow_desktop":       false,
+	}, http.StatusOK, nil)
+	putJSON(t, owner, shareURL, map[string]bool{
+		"allow_ssh":           false,
+		"allow_web_terminal":  false,
+		"allow_file_transfer": false,
+		"allow_port_forward":  false,
+		"allow_desktop":       false,
+	}, http.StatusBadRequest, nil)
+	var shares apiTargetSharesResponse
+	getJSON(t, owner, srv.URL+"/api/targets/"+target.Target.ID+"/shares", http.StatusOK, &shares)
+	if len(shares.Shares) != 1 || shares.Shares[0].OrganizationID != recipientOrg.Organization.ID || !shares.Shares[0].AllowSSH {
+		t.Fatalf("target share list mismatch: %+v", shares)
+	}
+	getJSON(t, recipient, srv.URL+"/api/targets/"+target.Target.ID+"/shares", http.StatusForbidden, nil)
+	var shareOptions apiTargetShareOptionsResponse
+	getJSON(t, owner, srv.URL+"/api/targets/"+target.Target.ID+"/share-options", http.StatusOK, &shareOptions)
+	if !hasOrganization(shareOptions.Organizations, recipientOrg.Organization.ID) || hasOrganization(shareOptions.Organizations, ownerOrg.Organization.ID) {
+		t.Fatalf("target share options mismatch: %+v", shareOptions)
+	}
+
+	var listed struct {
+		Targets []apiTarget `json:"targets"`
+	}
+	getJSON(t, recipient, srv.URL+"/api/targets?owner_type=organization&owner_id="+url.QueryEscape(recipientOrg.Organization.ID), http.StatusOK, &listed)
+	var shared *apiTarget
+	for i := range listed.Targets {
+		if listed.Targets[i].ID == target.Target.ID {
+			shared = &listed.Targets[i]
+			break
+		}
+	}
+	if shared == nil || !shared.Shared || shared.OwnerOrganizationName != ownerOrg.Organization.Name || shared.Permissions == nil ||
+		!shared.Permissions.AllowSSH || shared.Permissions.AllowWebTerminal || shared.Permissions.AllowPortForward {
+		t.Fatalf("shared target listing mismatch: %+v", listed.Targets)
+	}
+
+	ctx := context.Background()
+	access, err := app.store.Repository().TargetAccessForUser(ctx, recipientUser.User.ID, target.Target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !access.Shared || !access.Allows(store.RequestShell) || access.Allows(store.RequestWebTerminal) || access.Allows(store.RequestForward) {
+		t.Fatalf("shared capabilities mismatch: %+v", access)
+	}
+	decision, err := app.bastion.EvaluateAccess(ctx, recipientUser.User.ID, target.Target.ID, store.RequestShell, "")
+	if err != nil || decision.Action != store.DecisionAllow {
+		t.Fatalf("shared shell access: %+v %v", decision, err)
+	}
+	decision, err = app.bastion.EvaluateAccess(ctx, recipientUser.User.ID, target.Target.ID, store.RequestForward, "")
+	if err != nil || decision.Action != store.DecisionDeny {
+		t.Fatalf("shared forwarding should be denied: %+v %v", decision, err)
+	}
+	patchJSON(t, owner, shareURL, map[string]bool{"allow_port_forward": true}, http.StatusOK, nil)
+	decision, err = app.bastion.EvaluateAccess(ctx, recipientUser.User.ID, target.Target.ID, store.RequestForward, "")
+	if err != nil || decision.Action != store.DecisionAllow {
+		t.Fatalf("shared forwarding after update: %+v %v", decision, err)
+	}
+	decision, err = app.bastion.EvaluateAccess(ctx, recipientUser.User.ID, target.Target.ID, store.RequestShell, "")
+	if err != nil || decision.Action != store.DecisionAllow {
+		t.Fatalf("partial update should retain shell access: %+v %v", decision, err)
+	}
+
+	deleteJSON(t, owner, shareURL, http.StatusNoContent)
+	getJSON(t, recipient, srv.URL+"/api/targets?owner_type=organization&owner_id="+url.QueryEscape(recipientOrg.Organization.ID), http.StatusOK, &listed)
+	for _, item := range listed.Targets {
+		if item.ID == target.Target.ID {
+			t.Fatalf("revoked share still listed: %+v", listed.Targets)
+		}
+	}
+	if _, err := app.targetForUser(ctx, target.Target.ID, store.User{ID: recipientUser.User.ID}); err == nil {
+		t.Fatal("revoked share still grants target access")
 	}
 }
 
@@ -1313,6 +1475,16 @@ func TestAPIAgentEnrollmentReturnsInstallScripts(t *testing.T) {
 	}
 	if !strings.Contains(enrollment.ServicePwsh, "pwsh.exe ") || !strings.Contains(enrollment.ServicePwsh, "-Install") {
 		t.Fatalf("pwsh service command missing pwsh or install mode: %s", enrollment.ServicePwsh)
+	}
+	for name, command := range map[string]string{
+		"install_ps1": enrollment.InstallPS1,
+		"service_ps1": enrollment.ServicePS1,
+		"install_cmd": enrollment.InstallCMD,
+		"service_cmd": enrollment.ServiceCMD,
+	} {
+		if !strings.Contains(command, windowsPowerShellPrelude) {
+			t.Fatalf("%s command should isolate Windows PowerShell modules: %s", name, command)
+		}
 	}
 
 	resp, err := client.Get(srv.URL + "/install/" + enrollment.Token + ".sh")

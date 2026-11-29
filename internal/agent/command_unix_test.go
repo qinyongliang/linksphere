@@ -25,6 +25,29 @@ func TestAgentBashRCDoesNotExportPromptHook(t *testing.T) {
 	}
 }
 
+func TestAgentBashRCUsesPrivateTemporaryDirectory(t *testing.T) {
+	client := &Client{}
+	path, cleanup, err := client.ensureAgentBashRC()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if filepath.Dir(path) == os.TempDir() || filepath.Base(path) == "gosshd-agent-bashrc" {
+		t.Fatalf("bash configuration uses a shared fixed path: %s", path)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("bash configuration permissions = %o", info.Mode().Perm())
+	}
+	cleanup()
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatalf("bash configuration directory was not removed: %v", err)
+	}
+}
+
 func TestExecDisconnectKillsCommandAndItsChildren(t *testing.T) {
 	root := t.TempDir()
 	clientConn, agentConn := net.Pipe()

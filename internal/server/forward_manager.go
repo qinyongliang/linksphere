@@ -173,7 +173,7 @@ func (m *edgeForwardManager) reconcile() {
 			continue
 		}
 		actor, e := repo.GetUser(m.ctx, t.OperatorID())
-		if e == nil && actor.DisabledAt == nil {
+		if e == nil && actor.DisabledAt == nil && actor.DeletedAt == nil {
 			e = m.app.validateTunnel(m.ctx, actor, t.OrganizationID, t.TunnelConfig)
 		} else if e == nil {
 			e = errors.New("forward operator disabled")

@@ -202,7 +202,7 @@ func (a *App) mcpSessionForUser(ctx context.Context, actor store.User, sessionID
 		return nil, err
 	}
 	user, err := a.store.Repository().GetUser(ctx, actor.ID)
-	if err != nil || user.DisabledAt != nil {
+	if err != nil || user.DisabledAt != nil || user.DeletedAt != nil {
 		return nil, errors.New("session account is unavailable")
 	}
 	_, err = a.targetForUser(ctx, session.target.ID, user)

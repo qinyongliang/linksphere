@@ -89,9 +89,11 @@ func agentEnrollmentDefaults(host string, port int) (string, int) {
 func (a *App) agentEnrollmentResponse(id, token, base string) apiAgentEnrollmentResponse {
 	response := agentEnrollmentResponse(id, token, base)
 	response.ServerURL = base
-	response.AndroidAPKURL = fmt.Sprintf("%s/%s/gosshd-agent-android.apk", strings.TrimRight(a.cfg.releaseBaseURL(), "/"), url.PathEscape(a.cfg.version()))
+	response.AndroidAPKURL = fmt.Sprintf("%s/%s/linksphere-agent-android.apk", strings.TrimRight(a.cfg.releaseBaseURL(), "/"), url.PathEscape(a.cfg.version()))
 	return response
 }
+
+const windowsPowerShellPrelude = "$env:PSModulePath = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\Modules'; "
 
 func agentEnrollmentResponse(id, token, base string) apiAgentEnrollmentResponse {
 	scriptURL := fmt.Sprintf("%s/install/%s.ps1", base, token)
@@ -104,13 +106,13 @@ func agentEnrollmentResponse(id, token, base string) apiAgentEnrollmentResponse 
 		InstallAndroid: androidCommand + ")",
 		ServiceAndroid: androidCommand + " install)",
 		InstallSH:      fmt.Sprintf("tmp=\"${TMPDIR:-/tmp}/linksphere-agent-install.sh\"; curl -fsSL %s/install/%s.sh -o \"$tmp\" && sh \"$tmp\"", base, token),
-		InstallPS1:     fmt.Sprintf("$s='%s'; $tmp=Join-Path $env:TEMP 'gosshd-agent-install.ps1'; Invoke-WebRequest -UseBasicParsing -Uri $s -OutFile $tmp; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp", scriptURL),
-		InstallPwsh:    fmt.Sprintf("$s='%s'; $tmp=Join-Path $env:TEMP 'gosshd-agent-install.ps1'; Invoke-WebRequest -Uri $s -OutFile $tmp; pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $tmp", scriptURL),
-		InstallCMD:     fmt.Sprintf("powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command \"$p=Join-Path $env:TEMP 'gosshd-agent-install.ps1'; Invoke-WebRequest -UseBasicParsing -Uri '%s' -OutFile $p; & $p\"", scriptURL),
+		InstallPS1:     fmt.Sprintf("%s$s='%s'; $tmp=Join-Path $env:TEMP 'linksphere-agent-install.ps1'; Invoke-WebRequest -UseBasicParsing -Uri $s -OutFile $tmp; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp", windowsPowerShellPrelude, scriptURL),
+		InstallPwsh:    fmt.Sprintf("$s='%s'; $tmp=Join-Path $env:TEMP 'linksphere-agent-install.ps1'; Invoke-WebRequest -Uri $s -OutFile $tmp; pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $tmp", scriptURL),
+		InstallCMD:     fmt.Sprintf("powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command \"%s$p=Join-Path $env:TEMP 'linksphere-agent-install.ps1'; Invoke-WebRequest -UseBasicParsing -Uri '%s' -OutFile $p; & $p\"", windowsPowerShellPrelude, scriptURL),
 		ServiceSH:      fmt.Sprintf("tmp=\"${TMPDIR:-/tmp}/linksphere-agent-install.sh\"; curl -fsSL %s/install/%s.sh -o \"$tmp\" && sudo sh \"$tmp\" install", base, token),
-		ServicePS1:     fmt.Sprintf("$s='%s'; $tmp=Join-Path $env:TEMP 'gosshd-agent-install.ps1'; Invoke-WebRequest -UseBasicParsing -Uri $s -OutFile $tmp; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp -Install", scriptURL),
-		ServicePwsh:    fmt.Sprintf("$s='%s'; $tmp=Join-Path $env:TEMP 'gosshd-agent-install.ps1'; Invoke-WebRequest -Uri $s -OutFile $tmp; pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $tmp -Install", scriptURL),
-		ServiceCMD:     fmt.Sprintf("powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command \"$p=Join-Path $env:TEMP 'gosshd-agent-install.ps1'; Invoke-WebRequest -UseBasicParsing -Uri '%s' -OutFile $p; & $p -Install\"", scriptURL),
+		ServicePS1:     fmt.Sprintf("%s$s='%s'; $tmp=Join-Path $env:TEMP 'linksphere-agent-install.ps1'; Invoke-WebRequest -UseBasicParsing -Uri $s -OutFile $tmp; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp -Install", windowsPowerShellPrelude, scriptURL),
+		ServicePwsh:    fmt.Sprintf("$s='%s'; $tmp=Join-Path $env:TEMP 'linksphere-agent-install.ps1'; Invoke-WebRequest -Uri $s -OutFile $tmp; pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $tmp -Install", scriptURL),
+		ServiceCMD:     fmt.Sprintf("powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command \"%s$p=Join-Path $env:TEMP 'linksphere-agent-install.ps1'; Invoke-WebRequest -UseBasicParsing -Uri '%s' -OutFile $p; & $p -Install\"", windowsPowerShellPrelude, scriptURL),
 	}
 }
 
@@ -222,7 +224,7 @@ if [ "$mode" = "install" ]; then
   # End service home resolution.
   mkdir -p /var/lib/gosshd
   if [ "$os" = darwin ]; then
-    service_label=com.gosshd.agent
+    service_label=com.linksphere.agent
     service_plist="/Library/LaunchDaemons/$service_label.plist"
     xml_escape() { printf '%%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
     {
@@ -363,7 +365,7 @@ function Stop-InstalledAgent {
 function Stop-AgentProcesses {
   param([Parameter(Mandatory=$true)][string]$BinaryPath)
   # Also stop a manually started agent, but never another installation.
-  $processes = Get-CimInstance -ClassName Win32_Process -Filter "Name='gosshd-agent.exe'" |
+  $processes = Get-CimInstance -ClassName Win32_Process -Filter "Name='linksphere-agent.exe'" |
     Where-Object { $_.ExecutablePath -eq $BinaryPath }
   foreach ($agentProcess in $processes) {
     $running = Get-Process -Id $agentProcess.ProcessId -ErrorAction SilentlyContinue
@@ -439,7 +441,7 @@ if ([string]::IsNullOrWhiteSpace($userHome) -or -not (Test-Path -LiteralPath $us
 if ($isInstall) {
   Assert-Administrator
   New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-  $serviceName = "gosshd-agent"
+  $serviceName = "linksphere-agent"
   Stop-InstalledAgent -ServiceName $serviceName -BinaryPath $target
   Copy-Item -Force $download $target
   Install-WinPty -Destination $targetDir

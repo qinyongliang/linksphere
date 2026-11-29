@@ -94,7 +94,7 @@ func legacyUpdateService(target string) bool {
 		return false
 	}
 	defer manager.Disconnect()
-	service, err := manager.OpenService("gosshd-agent")
+	service, err := manager.OpenService("linksphere-agent")
 	if err != nil {
 		return false
 	}

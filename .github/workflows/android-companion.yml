@@ -130,7 +130,7 @@ jobs:
         with:
           name: android-agent-debug
           path: |
-            dist/gosshd-agent-android-debug.apk
+            dist/linksphere-agent-android-debug.apk
             dist/install-gosshd-android-adb.*
           if-no-files-found: error
       - name: Upload only signed packages, checksums, public certificates and installers
@@ -139,9 +139,9 @@ jobs:
         with:
           name: android-agent-signed
           path: |
-            dist/gosshd-agent-android.apk
-            dist/gosshd-agent-android.apk.sha256
-            dist/gosshd-agent-android-certificate.pem
+            dist/linksphere-agent-android.apk
+            dist/linksphere-agent-android.apk.sha256
+            dist/linksphere-agent-android-certificate.pem
             dist/install-gosshd-android-adb.*
             dist/gosshd-desktop-companion.apk
             dist/gosshd-desktop-companion.apk.sha256
@@ -162,9 +162,9 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/gosshd-agent-android.apk
-            dist/gosshd-agent-android.apk.sha256
-            dist/gosshd-agent-android-certificate.pem
+            dist/linksphere-agent-android.apk
+            dist/linksphere-agent-android.apk.sha256
+            dist/linksphere-agent-android-certificate.pem
             dist/install-gosshd-android-adb.*
             dist/gosshd-desktop-companion.apk
             dist/gosshd-desktop-companion.apk.sha256

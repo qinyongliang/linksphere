@@ -104,7 +104,7 @@ func (a *App) downloadAgent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid platform", http.StatusBadRequest)
 		return
 	}
-	name := "gosshd-agent"
+	name := "linksphere-agent"
 	if goos == "windows" {
 		name += ".exe"
 	}
@@ -272,7 +272,7 @@ func agentDownloadArch(goos, goarch string) string {
 func (a *App) agentAssetName(goos, goarch string) string {
 	goarch = agentDownloadArch(goos, goarch)
 	version := a.cfg.version()
-	assetName := fmt.Sprintf("gosshd-agent-%s-%s-%s", version, goos, goarch)
+	assetName := fmt.Sprintf("linksphere-agent-%s-%s-%s", version, goos, goarch)
 	if goos == "windows" {
 		assetName += ".exe"
 	}
@@ -768,7 +768,7 @@ func publicBaseURL(r *http.Request, configuredHost string) string {
 }
 
 func (a *App) agentDownloadSHA256(goos, goarch string) (string, error) {
-	name := "gosshd-agent"
+	name := "linksphere-agent"
 	if goos == "windows" {
 		name += ".exe"
 	}

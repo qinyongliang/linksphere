@@ -33,7 +33,7 @@ func (s *Service) LookupUserByPublicKey(ctx context.Context, key gossh.PublicKey
 	if err != nil {
 		return store.User{}, err
 	}
-	if user.DisabledAt != nil {
+	if user.DisabledAt != nil || user.DeletedAt != nil {
 		return store.User{}, store.ErrNotFound
 	}
 	return user, nil
@@ -54,6 +54,9 @@ func (s *Service) EvaluateMCPCommandForSource(ctx context.Context, userID, targe
 }
 
 func (s *Service) evaluateCommandForSource(ctx context.Context, userID, targetID, command, sourceIP string, requireAI bool) (Decision, error) {
+	if decision, denied, err := s.targetShareDecision(ctx, userID, targetID, store.RequestExec); err != nil || denied {
+		return decision, err
+	}
 	policies, err := s.repo.ListPoliciesForTarget(ctx, targetID)
 	if err != nil {
 		return Decision{}, err
@@ -132,6 +135,9 @@ func (s *Service) evaluateCommandForSource(ctx context.Context, userID, targetID
 }
 
 func (s *Service) EvaluateAccess(ctx context.Context, userID, targetID, requestType, sourceIP string) (Decision, error) {
+	if decision, denied, err := s.targetShareDecision(ctx, userID, targetID, requestType); err != nil || denied {
+		return decision, err
+	}
 	policies, err := s.repo.ListPoliciesForTarget(ctx, targetID)
 	if err != nil {
 		return Decision{}, err
@@ -176,6 +182,9 @@ func (s *Service) EvaluateAccess(ctx context.Context, userID, targetID, requestT
 }
 
 func (s *Service) EvaluateSFTPAccess(ctx context.Context, userID, targetID, sourceIP string) (Decision, bool, bool, error) {
+	if decision, denied, err := s.targetShareDecision(ctx, userID, targetID, store.RequestSFTP); err != nil || denied {
+		return decision, false, false, err
+	}
 	policies, err := s.repo.ListPoliciesForTarget(ctx, targetID)
 	if err != nil {
 		return Decision{}, false, false, err
@@ -207,6 +216,20 @@ func (s *Service) EvaluateSFTPAccess(ctx context.Context, userID, targetID, sour
 		return Decision{Action: store.DecisionDeny, Reason: "file transfer disabled by policy"}, false, false, nil
 	}
 	return result, allowUpload, allowDownload, nil
+}
+
+func (s *Service) targetShareDecision(ctx context.Context, userID, targetID, requestType string) (Decision, bool, error) {
+	access, err := s.repo.TargetAccessForUser(ctx, userID, targetID)
+	if err != nil {
+		return Decision{}, true, err
+	}
+	if !access.Visible() {
+		return Decision{Action: store.DecisionDeny, Reason: "target access denied"}, true, nil
+	}
+	if !access.Allows(requestType) {
+		return Decision{Action: store.DecisionDeny, Reason: "target share does not allow " + requestType}, true, nil
+	}
+	return Decision{}, false, nil
 }
 
 func markManualReview(policy store.CommandPolicy, decision Decision) Decision {

@@ -20,7 +20,7 @@ func (a *App) temporarySSHAuthorizationTarget(ctx context.Context, id string) (s
 		return store.TemporarySSHAuthorization{}, store.SSHTarget{}, errTemporarySSHAuthorization
 	}
 	user, err := a.store.Repository().GetUser(ctx, grant.CreatedBy)
-	if err != nil || user.DisabledAt != nil {
+	if err != nil || user.DisabledAt != nil || user.DeletedAt != nil {
 		return store.TemporarySSHAuthorization{}, store.SSHTarget{}, errTemporarySSHAuthorization
 	}
 	target, err := a.targetForUser(ctx, grant.TargetID, user)

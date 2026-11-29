@@ -75,7 +75,7 @@ func (a *App) actorForMCPRequest(r *http.Request) (mcpActor, error) {
 	if err != nil {
 		return mcpActor{}, err
 	}
-	if user.DisabledAt != nil {
+	if user.DisabledAt != nil || user.DeletedAt != nil {
 		return mcpActor{}, errors.New("account disabled")
 	}
 	_ = a.store.Repository().TouchMCPToken(r.Context(), token.ID, time.Now().UTC())
@@ -151,7 +151,31 @@ func (a *App) mcpListTargets(ctx context.Context, actor store.User, userID strin
 		if err != nil {
 			return nil, err
 		}
-		return a.filterMCPTargets(ctx, targets, userID, actor.IsSystemAdmin && strings.TrimSpace(in.UserID) == "")
+		filtered, err := a.filterMCPTargets(ctx, targets, userID, actor.IsSystemAdmin && strings.TrimSpace(in.UserID) == "")
+		if err != nil {
+			return nil, err
+		}
+		sharedTargets, err := a.store.Repository().ListSSHTargetsFiltered(ctx, store.SSHTargetFilter{
+			SharedToOrganizationID: ownerID,
+			Tags:                   in.Tags,
+		})
+		if err != nil {
+			return nil, err
+		}
+		shared, err := a.filterMCPTargets(ctx, sharedTargets, userID, false)
+		if err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		for _, target := range filtered {
+			seen[target.ID] = true
+		}
+		for _, target := range shared {
+			if !seen[target.ID] {
+				filtered = append(filtered, target)
+			}
+		}
+		return filtered, nil
 	}
 	if actor.IsSystemAdmin && strings.TrimSpace(in.UserID) == "" {
 		return a.store.Repository().ListSSHTargetsFiltered(ctx, store.SSHTargetFilter{Tags: in.Tags})
@@ -161,6 +185,7 @@ func (a *App) mcpListTargets(ctx context.Context, actor store.User, userID strin
 		return nil, err
 	}
 	var out []store.SSHTarget
+	seen := map[string]bool{}
 	for _, org := range orgs {
 		targets, err := a.store.Repository().ListSSHTargetsFiltered(ctx, store.SSHTargetFilter{
 			OwnerType: store.OwnerOrganization,
@@ -174,7 +199,30 @@ func (a *App) mcpListTargets(ctx context.Context, actor store.User, userID strin
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, filtered...)
+		for _, target := range filtered {
+			if seen[target.ID] {
+				continue
+			}
+			seen[target.ID] = true
+			out = append(out, target)
+		}
+	}
+	for _, org := range orgs {
+		targets, err := a.store.Repository().ListSSHTargetsFiltered(ctx, store.SSHTargetFilter{SharedToOrganizationID: org.ID, Tags: in.Tags})
+		if err != nil {
+			return nil, err
+		}
+		filtered, err := a.filterMCPTargets(ctx, targets, userID, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, target := range filtered {
+			if seen[target.ID] {
+				continue
+			}
+			seen[target.ID] = true
+			out = append(out, target)
+		}
 	}
 	return out, nil
 }
@@ -183,9 +231,13 @@ func (a *App) filterMCPTargets(ctx context.Context, targets []store.SSHTarget, u
 	if bypass {
 		return targets, nil
 	}
+	user, err := a.store.Repository().GetUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]store.SSHTarget, 0, len(targets))
 	for _, target := range targets {
-		visible, err := a.store.Repository().UserCanAccessTarget(ctx, userID, target.ID)
+		visible, err := a.targetVisibleToUser(ctx, target, user)
 		if err != nil {
 			return nil, err
 		}
@@ -496,9 +548,25 @@ func (a *App) newMCPServer(actorCtx mcpActor) *mcp.Server {
 			}
 			out := mcpTargetListOutput{}
 			for _, target := range targets {
+				item := apiTargetFromStore(target)
+				access, err := a.store.Repository().TargetAccessForUser(ctx, userID, target.ID)
+				if err != nil {
+					return nil, mcpTargetListOutput{}, err
+				}
+				if access.Shared {
+					org, err := a.store.Repository().GetOrganization(ctx, target.OwnerID)
+					if err != nil {
+						return nil, mcpTargetListOutput{}, err
+					}
+					item = apiTargetFromStoreWithAccess(target, access, org.Name)
+				}
+				command := ""
+				if access.Allows(store.RequestExec) {
+					command = targetConnectionCommand(actorCtx.Runtime, target)
+				}
 				out.Targets = append(out.Targets, mcpTargetInfo{
-					Target:            apiTargetFromStore(target),
-					ConnectionCommand: targetConnectionCommand(actorCtx.Runtime, target),
+					Target:            item,
+					ConnectionCommand: command,
 				})
 			}
 			return nil, out, nil

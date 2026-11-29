@@ -22,33 +22,33 @@ type mcpTunnelNetInfoInput struct {
 	TargetID string `json:"target_id" jsonschema:"Machine ID whose egress interfaces should be reported; Agent-backed machines answer with their interface list."`
 }
 type mcpTunnelSaveInput struct {
-	Transports      []string            `json:"transports,omitempty" jsonschema:"Port transports: tcp, udp, or both. Defaults to tcp. UDP requires bastion or Agent endpoints."`
-	Protocol        string              `json:"protocol" jsonschema:"port or http."`
-	HTTP            *forward.HTTPConfig `json:"http,omitempty" jsonschema:"HTTP listeners (host defaults to 0.0.0.0), server and location blocks; all listeners share these routes and support WebSocket upgrades. Match modifiers: prefix, =, ^~, ~, ~*. Regex uses Go RE2."`
-	OrganizationID  string              `json:"organization_id"`
-	Name            string              `json:"name"`
-	EntryTargetID   string              `json:"entry_target_id,omitempty" jsonschema:"Entry machine ID; an empty HTTP entry selects the bastion, while an empty port-forward entry requires system administrator access."`
-	ListenHost      string              `json:"listen_host,omitempty" jsonschema:"Port forwarding bind IP, defaults to 0.0.0.0. HTTP bindings use http.listeners."`
-	ListenPort      int                 `json:"listen_port,omitempty" jsonschema:"Required for port forwarding; HTTP bindings use http.listeners."`
-	ExitTargetID    string              `json:"exit_target_id,omitempty" jsonschema:"Port-forward exit machine ID; empty selects the bastion (system administrators only). HTTP location exits must be organization machines unless the caller is a system administrator. SSH jump chains are supported."`
-	DestinationHost string              `json:"destination_host,omitempty" jsonschema:"Destination resolved and accessed from the exit machine."`
-	DestinationPort int                 `json:"destination_port,omitempty"`
-	DurationSeconds int64               `json:"duration_seconds,omitempty" jsonschema:"Duration per enable; 0 is permanent; maximum 365 days. Reconnecting does not reset expiration."`
+	Transports      []string                 `json:"transports,omitempty" jsonschema:"Port transports: tcp, udp, or both. Defaults to tcp. UDP requires bastion or Agent endpoints."`
+	Protocol        string                   `json:"protocol" jsonschema:"port or http."`
+	HTTP            *forward.HTTPConfig      `json:"http,omitempty" jsonschema:"HTTP listeners (host defaults to 0.0.0.0), server and location blocks; all listeners share these routes and support WebSocket upgrades. Match modifiers: prefix, =, ^~, ~, ~*. Regex uses Go RE2."`
+	OrganizationID  string                   `json:"organization_id"`
+	Name            string                   `json:"name"`
+	EntryTargetID   string                   `json:"entry_target_id,omitempty" jsonschema:"Entry machine ID; an empty HTTP entry selects the bastion, while an empty port-forward entry requires system administrator access."`
+	ListenHost      string                   `json:"listen_host,omitempty" jsonschema:"Port forwarding bind IP, defaults to 0.0.0.0. HTTP bindings use http.listeners."`
+	ListenPort      int                      `json:"listen_port,omitempty" jsonschema:"Required for port forwarding; HTTP bindings use http.listeners."`
+	ExitTargetID    string                   `json:"exit_target_id,omitempty" jsonschema:"Port-forward exit machine ID; empty selects the bastion (system administrators only). HTTP location exits must be organization machines unless the caller is a system administrator. SSH jump chains are supported."`
+	DestinationHost string                   `json:"destination_host,omitempty" jsonschema:"Destination resolved and accessed from the exit machine."`
+	DestinationPort int                      `json:"destination_port,omitempty"`
+	DurationSeconds int64                    `json:"duration_seconds,omitempty" jsonschema:"Duration per enable; 0 is permanent; maximum 365 days. Reconnecting does not reset expiration."`
 	PortRules       []protocoltypes.PortRule `json:"port_rules,omitempty" jsonschema:"Multi-port rules (1-64). Each rule has id, listen_host, listen_port, transports (tcp/udp), destination_host, destination_port, optional listen_port_end (inclusive range such as 10000-11000, max 1024 ports), protocol (auto sniffs SOCKS5/SOCKS4/HTTP proxy incl. CONNECT, tcp is a raw stream, http and socks pin one proxy protocol) and egress. When port_rules is present listen_port is not required at the top level. egress selects how the exit machine opens the destination socket: host egress (default), a selected NIC via interface, an IPv6 allocation pool via ipv6_mode=pool with pool_start/pool_size/pool_mode, or an upstream socks5/http proxy via mode=proxy and proxy_url. Advanced egress requires an Agent exit machine; tunnel_net_info reports the interfaces an Agent can offer."`
 }
 type mcpTunnelUpdateInput struct {
-	Transports      *[]string           `json:"transports,omitempty"`
-	Protocol        *string             `json:"protocol,omitempty"`
-	HTTP            *forward.HTTPConfig `json:"http,omitempty"`
-	TunnelID        string              `json:"tunnel_id"`
-	Name            *string             `json:"name,omitempty"`
-	EntryTargetID   *string             `json:"entry_target_id,omitempty"`
-	ListenHost      *string             `json:"listen_host,omitempty"`
-	ListenPort      *int                `json:"listen_port,omitempty"`
-	ExitTargetID    *string             `json:"exit_target_id,omitempty"`
-	DestinationHost *string             `json:"destination_host,omitempty"`
-	DestinationPort *int                `json:"destination_port,omitempty"`
-	DurationSeconds *int64              `json:"duration_seconds,omitempty"`
+	Transports      *[]string                 `json:"transports,omitempty"`
+	Protocol        *string                   `json:"protocol,omitempty"`
+	HTTP            *forward.HTTPConfig       `json:"http,omitempty"`
+	TunnelID        string                    `json:"tunnel_id"`
+	Name            *string                   `json:"name,omitempty"`
+	EntryTargetID   *string                   `json:"entry_target_id,omitempty"`
+	ListenHost      *string                   `json:"listen_host,omitempty"`
+	ListenPort      *int                      `json:"listen_port,omitempty"`
+	ExitTargetID    *string                   `json:"exit_target_id,omitempty"`
+	DestinationHost *string                   `json:"destination_host,omitempty"`
+	DestinationPort *int                      `json:"destination_port,omitempty"`
+	DurationSeconds *int64                    `json:"duration_seconds,omitempty"`
 	PortRules       *[]protocoltypes.PortRule `json:"port_rules,omitempty" jsonschema:"Replace the multi-port rule list (1-64). Each rule has id, listen_host, listen_port, transports (tcp/udp), destination_host, destination_port, optional listen_port_end (inclusive range, max 1024 ports) and egress; egress supports host egress, a selected NIC, an IPv6 allocation pool, or an upstream socks5/http proxy. Send an empty array to fall back to the single-port fields."`
 }
 type mcpTunnelOutput struct {
@@ -74,7 +74,7 @@ func (a *App) tunnelActor(ctx context.Context, actor store.User) (store.User, er
 	if err != nil {
 		return store.User{}, err
 	}
-	if user.DisabledAt != nil {
+	if user.DisabledAt != nil || user.DeletedAt != nil {
 		return store.User{}, errors.New("account disabled")
 	}
 	return user, nil
@@ -223,6 +223,13 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 			target, err := a.targetForUser(ctx, in.TargetID, actor)
 			if err != nil {
 				return nil, apiTargetNetInfo{}, err
+			}
+			access, err := a.targetAccessForUser(ctx, target, actor)
+			if err != nil {
+				return nil, apiTargetNetInfo{}, err
+			}
+			if !access.Allows(store.RequestForward) {
+				return nil, apiTargetNetInfo{}, errors.New("port forwarding is not allowed for this shared target")
 			}
 			out, err := a.targetNetInfo(ctx, target, nil)
 			return nil, out, err

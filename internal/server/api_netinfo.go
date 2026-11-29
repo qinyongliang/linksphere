@@ -73,6 +73,15 @@ func (a *App) handleTargetNetInfo(w http.ResponseWriter, r *http.Request, user s
 		writeOwnerError(w, err)
 		return
 	}
+	access, err := a.targetAccessForUser(r.Context(), target, user)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !access.Allows(store.RequestForward) {
+		writeError(w, http.StatusForbidden, "port forwarding is not allowed for this shared target")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	out, err := a.targetNetInfo(ctx, target, nil)

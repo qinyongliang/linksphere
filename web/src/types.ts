@@ -10,6 +10,7 @@ export type User = {
   is_system_admin: boolean;
   auth_provider: string;
   disabled_at?: string;
+  deleted_at?: string;
 };
 
 export type Organization = {
@@ -88,6 +89,25 @@ export type Target = {
   proxy_target_id?: string;
   credential_id?: string;
   folder_id?: string;
+  shared?: boolean;
+  owner_organization_name?: string;
+  permissions?: TargetPermissions;
+};
+
+export type TargetPermissions = {
+  allow_ssh: boolean;
+  allow_web_terminal: boolean;
+  allow_file_transfer: boolean;
+  allow_port_forward: boolean;
+  allow_desktop: boolean;
+};
+
+export type TargetShare = TargetPermissions & {
+  organization_id: string;
+  organization_name: string;
+  organization_slug: string;
+  created_at: string;
+  updated_at: string;
 };
 
 export type TemporarySSHAuthorization = {

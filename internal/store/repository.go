@@ -121,7 +121,7 @@ func (r *Repository) CreateUser(ctx context.Context, params CreateUserParams) (U
 func (r *Repository) GetUser(ctx context.Context, id string) (User, error) {
 	row := r.db.QueryRowContext(ctx, `
 		SELECT id, email, display_name, password_hash, is_system_admin,
-			auth_provider, disabled_at, created_at
+			auth_provider, disabled_at, deleted_at, created_at
 		FROM users WHERE id = ?
 	`, id)
 	return scanUser(row)
@@ -130,7 +130,7 @@ func (r *Repository) GetUser(ctx context.Context, id string) (User, error) {
 func (r *Repository) GetUserByEmail(ctx context.Context, email string) (User, error) {
 	row := r.db.QueryRowContext(ctx, `
 		SELECT id, email, display_name, password_hash, is_system_admin,
-			auth_provider, disabled_at, created_at
+			auth_provider, disabled_at, deleted_at, created_at
 		FROM users WHERE email = ?
 	`, strings.ToLower(strings.TrimSpace(email)))
 	return scanUser(row)
@@ -139,8 +139,9 @@ func (r *Repository) GetUserByEmail(ctx context.Context, email string) (User, er
 func (r *Repository) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, email, display_name, password_hash, is_system_admin,
-			auth_provider, disabled_at, created_at
+			auth_provider, disabled_at, deleted_at, created_at
 		FROM users
+		WHERE deleted_at IS NULL
 		ORDER BY created_at ASC
 	`)
 	if err != nil {
@@ -199,20 +200,37 @@ func (r *Repository) DeleteUser(ctx context.Context, userID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	orgIDs, err := r.listOwnedOrganizationIDsTx(ctx, tx, userID)
-	if err != nil {
-		return err
-	}
-	for _, orgID := range orgIDs {
-		if err := r.deleteOrganizationTx(ctx, tx, orgID, true); err != nil {
-			return err
-		}
-	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID)
+	now := time.Now().UTC()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE users
+		SET deleted_at = ?, disabled_at = COALESCE(disabled_at, ?), is_system_admin = 0, password_hash = ?
+		WHERE id = ? AND deleted_at IS NULL
+	`, formatTime(now), formatTime(now), []byte(uuid.NewString()), userID)
 	if err != nil {
 		return err
 	}
 	if err := requireRowsAffected(res); err != nil {
+		return err
+	}
+	for _, statement := range []string{
+		`DELETE FROM sessions WHERE user_id = ?`,
+		`DELETE FROM mcp_tokens WHERE user_id = ?`,
+		`DELETE FROM user_public_keys WHERE user_id = ?`,
+		`DELETE FROM external_identities WHERE user_id = ?`,
+		`DELETE FROM user_settings WHERE user_id = ?`,
+		`DELETE FROM organization_user_group_members WHERE user_id = ?`,
+		`DELETE FROM temporary_ssh_authorizations WHERE created_by = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement, userID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM organization_members
+		WHERE user_id = ? AND organization_id NOT IN (
+			SELECT id FROM organizations WHERE owner_user_id = ?
+		)
+	`, userID, userID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -621,7 +639,7 @@ func (r *Repository) ListOrganizationMembers(ctx context.Context, organizationID
 		SELECT m.organization_id, m.user_id, u.email, u.display_name, m.role, m.created_at
 		FROM organization_members m
 		JOIN users u ON u.id = m.user_id
-		WHERE m.organization_id = ?
+		WHERE m.organization_id = ? AND u.deleted_at IS NULL
 		ORDER BY
 			CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,
 			u.email ASC
@@ -916,25 +934,6 @@ func (r *Repository) DeleteOrganization(ctx context.Context, organizationID stri
 		return err
 	}
 	return tx.Commit()
-}
-
-func (r *Repository) listOwnedOrganizationIDsTx(ctx context.Context, tx *sql.Tx, userID string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id FROM organizations WHERE owner_user_id = ?
-	`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 func (r *Repository) deleteOrganizationTx(ctx context.Context, tx *sql.Tx, organizationID string, allowPersonal bool) error {
@@ -1245,7 +1244,7 @@ func (r *Repository) CreatePublicKey(ctx context.Context, params CreatePublicKey
 func (r *Repository) GetUserByPublicKeyFingerprint(ctx context.Context, fingerprint string) (User, error) {
 	row := r.db.QueryRowContext(ctx, `
 		SELECT u.id, u.email, u.display_name, u.password_hash, u.is_system_admin,
-			u.auth_provider, u.disabled_at, u.created_at
+			u.auth_provider, u.disabled_at, u.deleted_at, u.created_at
 		FROM users u
 		JOIN user_public_keys k ON k.user_id = u.id
 		WHERE k.fingerprint = ?
@@ -1370,6 +1369,13 @@ func (r *Repository) ListSSHTargetsFiltered(ctx context.Context, filter SSHTarge
 		query += ` AND owner_id = ?`
 		args = append(args, filter.OwnerID)
 	}
+	if filter.SharedToOrganizationID != "" {
+		query += ` AND EXISTS (
+			SELECT 1 FROM target_shares share
+			WHERE share.target_id = t.id AND share.organization_id = ?
+		)`
+		args = append(args, filter.SharedToOrganizationID)
+	}
 	for _, tag := range normalizeTags(filter.Tags) {
 		query += ` AND EXISTS (
 			SELECT 1 FROM target_tag_bindings b
@@ -1418,6 +1424,142 @@ func (r *Repository) GetSSHTarget(ctx context.Context, targetID string) (SSHTarg
 		return SSHTarget{}, err
 	}
 	return target, nil
+}
+
+func (r *Repository) ListTargetShares(ctx context.Context, targetID string) ([]TargetShare, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, target_id, organization_id, allow_ssh, allow_web_terminal,
+			allow_file_transfer, allow_port_forward, allow_desktop, created_by, created_at, updated_at
+		FROM target_shares
+		WHERE target_id = ?
+		ORDER BY created_at ASC
+	`, strings.TrimSpace(targetID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var shares []TargetShare
+	for rows.Next() {
+		share, err := scanTargetShareRows(rows)
+		if err != nil {
+			return nil, err
+		}
+		shares = append(shares, share)
+	}
+	return shares, rows.Err()
+}
+
+func (r *Repository) GetTargetShare(ctx context.Context, targetID, organizationID string) (TargetShare, error) {
+	share, err := scanTargetShareRows(r.db.QueryRowContext(ctx, `
+		SELECT id, target_id, organization_id, allow_ssh, allow_web_terminal,
+			allow_file_transfer, allow_port_forward, allow_desktop, created_by, created_at, updated_at
+		FROM target_shares
+		WHERE target_id = ? AND organization_id = ?
+	`, strings.TrimSpace(targetID), strings.TrimSpace(organizationID)))
+	if err != nil {
+		return TargetShare{}, wrapScanErr(err)
+	}
+	return share, nil
+}
+
+func (r *Repository) UpsertTargetShare(ctx context.Context, params UpsertTargetShareParams) (TargetShare, error) {
+	targetID := strings.TrimSpace(params.TargetID)
+	organizationID := strings.TrimSpace(params.OrganizationID)
+	if targetID == "" || organizationID == "" {
+		return TargetShare{}, errors.New("target id and organization id are required")
+	}
+	now := time.Now().UTC()
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO target_shares (
+			id, target_id, organization_id, allow_ssh, allow_web_terminal,
+			allow_file_transfer, allow_port_forward, allow_desktop, created_by, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(target_id, organization_id) DO UPDATE SET
+			allow_ssh = excluded.allow_ssh,
+			allow_web_terminal = excluded.allow_web_terminal,
+			allow_file_transfer = excluded.allow_file_transfer,
+			allow_port_forward = excluded.allow_port_forward,
+			allow_desktop = excluded.allow_desktop,
+			updated_at = excluded.updated_at
+	`, uuid.NewString(), targetID, organizationID,
+		boolInt(params.AllowSSH), boolInt(params.AllowWebTerminal), boolInt(params.AllowFileTransfer),
+		boolInt(params.AllowPortForward), boolInt(params.AllowDesktop), params.CreatedBy,
+		formatTime(now), formatTime(now))
+	if err != nil {
+		return TargetShare{}, err
+	}
+	return r.GetTargetShare(ctx, targetID, organizationID)
+}
+
+func (r *Repository) DeleteTargetShare(ctx context.Context, targetID, organizationID string) error {
+	res, err := r.db.ExecContext(ctx, `
+		DELETE FROM target_shares WHERE target_id = ? AND organization_id = ?
+	`, strings.TrimSpace(targetID), strings.TrimSpace(organizationID))
+	if err != nil {
+		return err
+	}
+	return requireRowsAffected(res)
+}
+
+func (r *Repository) TargetAccessForUser(ctx context.Context, userID, targetID string) (TargetAccess, error) {
+	user, err := r.GetUser(ctx, userID)
+	if err != nil {
+		return TargetAccess{}, err
+	}
+	if user.DeletedAt != nil || user.DisabledAt != nil {
+		return TargetAccess{}, nil
+	}
+	target, err := r.GetSSHTarget(ctx, targetID)
+	if err != nil {
+		return TargetAccess{}, err
+	}
+	if user.IsSystemAdmin {
+		return TargetAccess{Full: true}, nil
+	}
+	if target.OwnerType != OwnerOrganization {
+		return TargetAccess{}, nil
+	}
+	if member, err := r.GetOrganizationMember(ctx, target.OwnerID, userID); err == nil {
+		if member.Role == RoleOwner || member.Role == RoleAdmin {
+			return TargetAccess{Full: true}, nil
+		}
+		if visible, err := r.UserCanAccessTarget(ctx, userID, target.ID); err != nil {
+			return TargetAccess{}, err
+		} else if visible {
+			return TargetAccess{Full: true}, nil
+		}
+	} else if !errors.Is(err, ErrNotFound) {
+		return TargetAccess{}, err
+	}
+
+	var count, allowSSH, allowWebTerminal, allowFileTransfer, allowPortForward, allowDesktop int
+	if err := r.db.QueryRowContext(ctx, `
+		SELECT COUNT(*),
+			COALESCE(MAX(share.allow_ssh), 0),
+			COALESCE(MAX(share.allow_web_terminal), 0),
+			COALESCE(MAX(share.allow_file_transfer), 0),
+			COALESCE(MAX(share.allow_port_forward), 0),
+			COALESCE(MAX(share.allow_desktop), 0)
+		FROM target_shares share
+		JOIN organization_members member
+			ON member.organization_id = share.organization_id AND member.user_id = ?
+		WHERE share.target_id = ?
+	`, userID, targetID).Scan(&count, &allowSSH, &allowWebTerminal, &allowFileTransfer, &allowPortForward, &allowDesktop); err != nil {
+		return TargetAccess{}, err
+	}
+	if count == 0 {
+		return TargetAccess{}, nil
+	}
+	return TargetAccess{
+		Shared: true,
+		Permissions: TargetSharePermissions{
+			AllowSSH:          allowSSH == 1,
+			AllowWebTerminal:  allowWebTerminal == 1,
+			AllowFileTransfer: allowFileTransfer == 1,
+			AllowPortForward:  allowPortForward == 1,
+			AllowDesktop:      allowDesktop == 1,
+		},
+	}, nil
 }
 
 func (r *Repository) DeleteSSHTarget(ctx context.Context, targetID string) error {
@@ -2978,8 +3120,9 @@ func scanUserRows(row targetScanner) (User, error) {
 	var created string
 	var isSystemAdmin int
 	var disabled sql.NullString
+	var deleted sql.NullString
 	err := row.Scan(&user.ID, &user.Email, &user.DisplayName, &user.PasswordHash,
-		&isSystemAdmin, &user.AuthProvider, &disabled, &created)
+		&isSystemAdmin, &user.AuthProvider, &disabled, &deleted, &created)
 	if err != nil {
 		return User{}, err
 	}
@@ -2990,6 +3133,10 @@ func scanUserRows(row targetScanner) (User, error) {
 	if disabled.Valid {
 		v := parseTime(disabled.String)
 		user.DisabledAt = &v
+	}
+	if deleted.Valid {
+		v := parseTime(deleted.String)
+		user.DeletedAt = &v
 	}
 	user.CreatedAt = parseTime(created)
 	return user, nil
@@ -3024,6 +3171,27 @@ func scanMCPTokenRows(row targetScanner) (MCPToken, error) {
 	}
 	token.CreatedAt = parseTime(created)
 	return token, nil
+}
+
+func scanTargetShareRows(row targetScanner) (TargetShare, error) {
+	var share TargetShare
+	var allowSSH, allowWebTerminal, allowFileTransfer, allowPortForward, allowDesktop int
+	var created, updated string
+	err := row.Scan(
+		&share.ID, &share.TargetID, &share.OrganizationID, &allowSSH, &allowWebTerminal,
+		&allowFileTransfer, &allowPortForward, &allowDesktop, &share.CreatedBy, &created, &updated,
+	)
+	if err != nil {
+		return TargetShare{}, err
+	}
+	share.AllowSSH = allowSSH == 1
+	share.AllowWebTerminal = allowWebTerminal == 1
+	share.AllowFileTransfer = allowFileTransfer == 1
+	share.AllowPortForward = allowPortForward == 1
+	share.AllowDesktop = allowDesktop == 1
+	share.CreatedAt = parseTime(created)
+	share.UpdatedAt = parseTime(updated)
+	return share, nil
 }
 
 func normalizeMCPToolGroups(groups []string) []string {

@@ -144,7 +144,7 @@ jobs:
             mkdir -p "$server_dir"
 
             echo "building server $platform"
-            build_go "$goos" "$goarch" "$goarm" "$server_dir/gosshd-server$suffix" "-X main.version=$version" ./cmd/gosshd-server
+            build_go "$goos" "$goarch" "$goarm" "$server_dir/linksphere-server$suffix" "-X main.version=$version" ./cmd/linksphere-server
           done
 
           for item in "${agent_platforms[@]}"; do
@@ -158,21 +158,21 @@ jobs:
             mkdir -p "$agent_dir"
 
             echo "building agent $platform"
-            build_go "$goos" "$goarch" "$goarm" "$agent_dir/gosshd-agent$suffix" "-X main.version=$version" ./cmd/gosshd-agent
-            cp "$agent_dir/gosshd-agent$suffix" "dist/gosshd-agent-$version-$goos-$agent_arch$suffix"
+            build_go "$goos" "$goarch" "$goarm" "$agent_dir/linksphere-agent$suffix" "-X main.version=$version" ./cmd/linksphere-agent
+            cp "$agent_dir/linksphere-agent$suffix" "dist/linksphere-agent-$version-$goos-$agent_arch$suffix"
           done
 
           # Small device-bound forwarder for hosts that cannot run the Agent
           # (32-bit routers, for example). It is what keeps a multi-WAN exit
           # free of hand-written policy routing.
-          build_go linux amd64 - "dist/gosshd-egress-$version-linux-amd64" "-X main.version=$version" ./cmd/gosshd-egress
-          build_go linux arm64 - "dist/gosshd-egress-$version-linux-arm64" "-X main.version=$version" ./cmd/gosshd-egress
-          build_go linux 386 - "dist/gosshd-egress-$version-linux-386" "-X main.version=$version" ./cmd/gosshd-egress
-          build_go linux arm 7 "dist/gosshd-egress-$version-linux-armv7" "-X main.version=$version" ./cmd/gosshd-egress
+          build_go linux amd64 - "dist/linksphere-egress-$version-linux-amd64" "-X main.version=$version" ./cmd/linksphere-egress
+          build_go linux arm64 - "dist/linksphere-egress-$version-linux-arm64" "-X main.version=$version" ./cmd/linksphere-egress
+          build_go linux 386 - "dist/linksphere-egress-$version-linux-386" "-X main.version=$version" ./cmd/linksphere-egress
+          build_go linux arm 7 "dist/linksphere-egress-$version-linux-armv7" "-X main.version=$version" ./cmd/linksphere-egress
           env CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat \
-            go build -trimpath -ldflags="-s -w -X main.version=$version" -o "dist/gosshd-egress-$version-linux-mipsle" ./cmd/gosshd-egress
+            go build -trimpath -ldflags="-s -w -X main.version=$version" -o "dist/linksphere-egress-$version-linux-mipsle" ./cmd/linksphere-egress
           env CGO_ENABLED=0 GOOS=linux GOARCH=mips GOMIPS=softfloat \
-            go build -trimpath -ldflags="-s -w -X main.version=$version" -o "dist/gosshd-egress-$version-linux-mips" ./cmd/gosshd-egress
+            go build -trimpath -ldflags="-s -w -X main.version=$version" -o "dist/linksphere-egress-$version-linux-mips" ./cmd/linksphere-egress
 
           for item in "${server_platforms[@]}"; do
             read -r goos _ _ platform _ <<< "$item"
@@ -181,16 +181,16 @@ jobs:
               suffix=".exe"
             fi
 
-            package_dir="package/gosshd-$platform"
+            package_dir="package/linksphere-$platform"
             mkdir -p "$package_dir"
-            cp "build/server/$platform/gosshd-server$suffix" "$package_dir/"
+            cp "build/server/$platform/linksphere-server$suffix" "$package_dir/"
             cp README.md README.zh-CN.md run.sh run.ps1 "$package_dir/"
             cp LICENSE* "$package_dir/" 2>/dev/null || true
 
             if [ "$goos" = "windows" ]; then
-              (cd package && zip -9 -r "../dist/gosshd-$version-$platform.zip" "gosshd-$platform")
+              (cd package && zip -9 -r "../dist/linksphere-$version-$platform.zip" "linksphere-$platform")
             else
-              tar -C package -czf "dist/gosshd-$version-$platform.tar.gz" "gosshd-$platform"
+              tar -C package -czf "dist/linksphere-$version-$platform.tar.gz" "linksphere-$platform"
             fi
             rm -rf "$package_dir"
           done
@@ -203,7 +203,7 @@ jobs:
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: gosshd-release-archives
+          name: linksphere-release-archives
           path: dist/*
 
       - name: Upload release assets
@@ -215,8 +215,8 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.zip
-            dist/gosshd-agent-*
-            dist/gosshd-egress-*
+            dist/linksphere-agent-*
+            dist/linksphere-egress-*
             dist/checksums.txt
 
       - name: Upload repaired release attachments without changing release metadata

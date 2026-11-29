@@ -5,6 +5,7 @@ package agent
 import (
 	"bufio"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -20,7 +21,18 @@ import (
 )
 
 func (c *Client) handleCommand(stream io.ReadWriteCloser, reader *bufio.Reader, req protocol.StreamRequest) {
-	cmd := agentShellCommand(c.cfg.Shell, req.Type)
+	bashRCPath := ""
+	if req.Type == protocol.StreamShell && shellBaseName(c.cfg.Shell) == "bash" {
+		var cleanup func()
+		var err error
+		bashRCPath, cleanup, err = c.ensureAgentBashRC()
+		if err != nil {
+			_ = protocol.WriteJSONLine(stream, protocol.StreamResponse{OK: false, Error: err.Error()})
+			return
+		}
+		defer cleanup()
+	}
+	cmd := c.agentShellCommand(c.cfg.Shell, req.Type, bashRCPath)
 	if req.Type == protocol.StreamExec {
 		cmd = exec.Command(c.cfg.Shell, "-lc", req.Command)
 	}
@@ -29,13 +41,6 @@ func (c *Client) handleCommand(stream io.ReadWriteCloser, reader *bufio.Reader, 
 	shellInterrupt := req.Type == protocol.StreamShell && shellBaseName(c.cfg.Shell) == "bash"
 	if err := protocol.WriteJSONLine(stream, protocol.StreamResponse{OK: true, ShellCommandInterrupt: shellInterrupt}); err != nil {
 		return
-	}
-	if req.Type == protocol.StreamShell && shellBaseName(c.cfg.Shell) == "bash" {
-		if err := ensureAgentBashRC(); err != nil {
-			_ = protocol.WriteFrame(stream, protocol.Frame{Type: protocol.FrameStderr, Data: []byte(err.Error())})
-			_ = protocol.WriteFrame(stream, protocol.ExitFrame(255))
-			return
-		}
 	}
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(req.Width), Rows: uint16(req.Height)})
 	if err != nil {
@@ -182,23 +187,35 @@ func interruptiblePTY(terminal *os.File) (*os.File, error) {
 	return os.NewFile(uintptr(descriptor), terminal.Name()), nil
 }
 
-func agentShellCommand(shell string, streamType string) *exec.Cmd {
+func (c *Client) agentShellCommand(shell, streamType, bashRCPath string) *exec.Cmd {
 	if streamType != protocol.StreamShell {
 		return exec.Command(shell)
 	}
 	if shellBaseName(shell) == "bash" {
-		return exec.Command(shell, "--rcfile", agentBashRCPath(), "-i")
+		return exec.Command(shell, "--rcfile", bashRCPath, "-i")
 	}
 	return exec.Command(shell, "-l")
 }
 
-func agentBashRCPath() string {
-	return filepath.Join(os.TempDir(), "gosshd-agent-bashrc")
+func (c *Client) agentBashRCPath() (string, error) {
+	dir, err := os.MkdirTemp("", "linksphere-agent-bashrc-")
+	if err != nil {
+		return "", fmt.Errorf("create bash configuration directory: %w", err)
+	}
+	return filepath.Join(dir, "bashrc"), nil
 }
 
-func ensureAgentBashRC() error {
-	path := agentBashRCPath()
-	return os.WriteFile(path, []byte(agentBashRC()), 0600)
+func (c *Client) ensureAgentBashRC() (string, func(), error) {
+	path, err := c.agentBashRCPath()
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(filepath.Dir(path)) }
+	if err := os.WriteFile(path, []byte(agentBashRC()), 0600); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return path, cleanup, nil
 }
 
 func agentBashRC() string {

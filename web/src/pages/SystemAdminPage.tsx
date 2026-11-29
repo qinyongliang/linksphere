@@ -8,7 +8,7 @@ import { ActionMenu, BrandMark, ConfirmDialog, Drawer, Empty, ErrorMessage, Fiel
 import { useI18n } from "../i18n";
 import { appDescription, appIcon, appName } from "../lib/branding";
 import { formSubmit, roleText } from "../lib/forms";
-import type { AdminOrg, AdminUser, ConsoleData } from "../types";
+import type { AdminOrg, AdminUser, ConsoleData, Member } from "../types";
 
 export function SystemAdminPage({ data }: { data: ConsoleData }) {
   const { t } = useI18n();
@@ -181,17 +181,29 @@ function AdminOrgsModal({ orgs, loading, error, onClose }: { orgs: AdminOrg[]; l
 
 function AdminOrgDrawer({ org, onClose }: { org: AdminOrg; onClose: () => void }) {
   const { t } = useI18n();
+  const [kickMember, setKickMember] = useState<Member | null>(null);
   const members = useQuery({ queryKey: ["admin-org-members", org.id], queryFn: () => api.adminOrgMembers(org.id) });
   const queryClient = useQueryClient();
   const update = useMutation({ mutationFn: ({ userID, role }: { userID: string; role: string }) => api.adminUpdateOrgMember(org.id, userID, { role }), onSuccess: async () => queryClient.invalidateQueries() });
+  const remove = useMutation({
+    mutationFn: (userID: string) => api.adminRemoveOrgMember(org.id, userID),
+    onSuccess: async () => {
+      setKickMember(null);
+      await queryClient.invalidateQueries();
+    },
+  });
   return <Drawer title={org.name} subtitle={t("adminOrgMembersTitle")} onClose={onClose}>
-    <ErrorMessage error={members.error || update.error} />
+    <ErrorMessage error={members.error || update.error || remove.error} />
     <div className="member-card-list admin-member-list">
       {(members.data?.members || []).map((member) => <article className="member-card" key={member.user_id}>
         <div className="admin-user-identity"><span className="admin-avatar">{(member.display_name || member.email).slice(0, 1).toUpperCase()}</span><UserCell member={member} /></div>
-        {member.role === "owner" ? <span className="badge info">{t("roleOwner")}</span> : <Select aria-label={`${t("commonRole")}: ${member.email}`} value={member.role} disabled={update.isPending} onChange={(role) => update.mutate({userID: member.user_id, role})} options={[{value:"admin",label:t("roleAdmin")},{value:"member",label:t("roleMember")}]} />}
+        {member.role === "owner" ? <span className="badge info">{t("roleOwner")}</span> : <span className="inline-actions">
+          <Select aria-label={`${t("commonRole")}: ${member.email}`} value={member.role} disabled={update.isPending} onChange={(role) => update.mutate({userID: member.user_id, role})} options={[{value:"admin",label:t("roleAdmin")},{value:"member",label:t("roleMember")}]} />
+          <button type="button" className="danger" onClick={() => setKickMember(member)}>{t("membersRemove")}</button>
+        </span>}
       </article>)}
     </div>
+    {kickMember && <ConfirmDialog title={t("membersRemoveTitle")} body={t("membersRemoveConfirm")} confirmLabel={t("membersRemove")} danger onConfirm={() => remove.mutate(kickMember.user_id)} onClose={() => setKickMember(null)} />}
   </Drawer>;
 }
 

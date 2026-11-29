@@ -14,22 +14,33 @@ import (
 )
 
 type apiTarget struct {
-	ID             string            `json:"id"`
-	OwnerType      string            `json:"owner_type"`
-	OwnerID        string            `json:"owner_id"`
-	Name           string            `json:"name"`
-	Alias          string            `json:"alias"`
-	TargetType     string            `json:"target_type"`
-	Host           string            `json:"host"`
-	Port           int               `json:"port"`
-	RemoteUsername string            `json:"remote_username"`
-	AuthType       string            `json:"auth_type"`
-	AgentID        string            `json:"agent_id,omitempty"`
-	ProxyTargetID  string            `json:"proxy_target_id,omitempty"`
-	CredentialID   string            `json:"credential_id,omitempty"`
-	FolderID       string            `json:"folder_id,omitempty"`
-	Tags           []string          `json:"tags"`
-	TagColors      map[string]string `json:"tag_colors,omitempty"`
+	ID                    string                `json:"id"`
+	OwnerType             string                `json:"owner_type"`
+	OwnerID               string                `json:"owner_id"`
+	Name                  string                `json:"name"`
+	Alias                 string                `json:"alias"`
+	TargetType            string                `json:"target_type"`
+	Host                  string                `json:"host"`
+	Port                  int                   `json:"port"`
+	RemoteUsername        string                `json:"remote_username"`
+	AuthType              string                `json:"auth_type"`
+	AgentID               string                `json:"agent_id,omitempty"`
+	ProxyTargetID         string                `json:"proxy_target_id,omitempty"`
+	CredentialID          string                `json:"credential_id,omitempty"`
+	FolderID              string                `json:"folder_id,omitempty"`
+	Tags                  []string              `json:"tags"`
+	TagColors             map[string]string     `json:"tag_colors,omitempty"`
+	Shared                bool                  `json:"shared,omitempty"`
+	OwnerOrganizationName string                `json:"owner_organization_name,omitempty"`
+	Permissions           *apiTargetPermissions `json:"permissions,omitempty"`
+}
+
+type apiTargetPermissions struct {
+	AllowSSH          bool `json:"allow_ssh"`
+	AllowWebTerminal  bool `json:"allow_web_terminal"`
+	AllowFileTransfer bool `json:"allow_file_transfer"`
+	AllowPortForward  bool `json:"allow_port_forward"`
+	AllowDesktop      bool `json:"allow_desktop"`
 }
 
 type apiSSHCredential struct {
@@ -101,6 +112,7 @@ type apiBatchCommandHistoryResponse struct {
 func (a *App) handleListTargets(w http.ResponseWriter, r *http.Request, user store.User) {
 	out := apiTargetsResponse{}
 	tags := parseTargetTags(r.URL.Query().Get("tags"))
+	seen := map[string]bool{}
 	ownerType := strings.TrimSpace(r.URL.Query().Get("owner_type"))
 	ownerID := strings.TrimSpace(r.URL.Query().Get("owner_id"))
 	if ownerType != "" || ownerID != "" {
@@ -109,24 +121,13 @@ func (a *App) handleListTargets(w http.ResponseWriter, r *http.Request, user sto
 			writeOwnerError(w, err)
 			return
 		}
-		targets, err := a.store.Repository().ListSSHTargetsFiltered(r.Context(), store.SSHTargetFilter{
-			OwnerType: resolvedType,
-			OwnerID:   resolvedID,
-			Tags:      tags,
-		})
-		if err != nil {
+		if err := a.appendTargetsForList(r.Context(), resolvedType, resolvedID, resolvedID, tags, user, seen, &out.Targets, false); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		for _, target := range targets {
-			visible, err := a.targetVisibleToUser(r.Context(), target, user)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			if visible {
-				out.Targets = append(out.Targets, apiTargetFromStore(target))
-			}
+		if err := a.appendTargetsForList(r.Context(), "", "", resolvedID, tags, user, seen, &out.Targets, true); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
 		writeJSON(w, http.StatusOK, out)
 		return
@@ -138,12 +139,12 @@ func (a *App) handleListTargets(w http.ResponseWriter, r *http.Request, user sto
 			return
 		}
 		for _, target := range targets {
-			visible, err := a.targetVisibleToUser(r.Context(), target, user)
+			access, err := a.targetAccessForUser(r.Context(), target, user)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			if visible {
+			if access.Visible() {
 				out.Targets = append(out.Targets, apiTargetFromStore(target))
 			}
 		}
@@ -156,27 +157,52 @@ func (a *App) handleListTargets(w http.ResponseWriter, r *http.Request, user sto
 		return
 	}
 	for _, org := range orgs {
-		targets, err := a.store.Repository().ListSSHTargetsFiltered(r.Context(), store.SSHTargetFilter{
-			OwnerType: store.OwnerOrganization,
-			OwnerID:   org.ID,
-			Tags:      tags,
-		})
-		if err != nil {
+		if err := a.appendTargetsForList(r.Context(), store.OwnerOrganization, org.ID, org.ID, tags, user, seen, &out.Targets, false); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		for _, target := range targets {
-			visible, err := a.targetVisibleToUser(r.Context(), target, user)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			if visible {
-				out.Targets = append(out.Targets, apiTargetFromStore(target))
-			}
+	}
+	for _, org := range orgs {
+		if err := a.appendTargetsForList(r.Context(), "", "", org.ID, tags, user, seen, &out.Targets, true); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *App) appendTargetsForList(ctx context.Context, ownerType, ownerID, listedOrganizationID string, tags []string, user store.User, seen map[string]bool, out *[]apiTarget, sharedOnly bool) error {
+	filter := store.SSHTargetFilter{OwnerType: ownerType, OwnerID: ownerID, Tags: tags}
+	if sharedOnly {
+		filter = store.SSHTargetFilter{SharedToOrganizationID: listedOrganizationID, Tags: tags}
+	}
+	targets, err := a.store.Repository().ListSSHTargetsFiltered(ctx, filter)
+	if err != nil {
+		return err
+	}
+	for _, target := range targets {
+		if seen[target.ID] {
+			continue
+		}
+		access, err := a.targetAccessForUser(ctx, target, user)
+		if err != nil {
+			return err
+		}
+		if !access.Visible() {
+			continue
+		}
+		seen[target.ID] = true
+		if target.OwnerID != listedOrganizationID {
+			org, err := a.store.Repository().GetOrganization(ctx, target.OwnerID)
+			if err != nil {
+				return err
+			}
+			*out = append(*out, apiTargetFromStoreWithAccess(target, access, org.Name))
+			continue
+		}
+		*out = append(*out, apiTargetFromStore(target))
+	}
+	return nil
 }
 
 func (a *App) handleCreateTarget(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -888,6 +914,30 @@ func apiTargetFromStore(target store.SSHTarget) apiTarget {
 	}
 }
 
+func apiTargetFromStoreWithAccess(target store.SSHTarget, access store.TargetAccess, ownerOrganizationName string) apiTarget {
+	out := apiTargetFromStore(target)
+	out.Shared = true
+	out.OwnerOrganizationName = ownerOrganizationName
+	permissions := access.Permissions
+	if access.Full {
+		permissions = store.TargetSharePermissions{
+			AllowSSH:          true,
+			AllowWebTerminal:  true,
+			AllowFileTransfer: true,
+			AllowPortForward:  true,
+			AllowDesktop:      true,
+		}
+	}
+	out.Permissions = &apiTargetPermissions{
+		AllowSSH:          permissions.AllowSSH,
+		AllowWebTerminal:  permissions.AllowWebTerminal,
+		AllowFileTransfer: permissions.AllowFileTransfer,
+		AllowPortForward:  permissions.AllowPortForward,
+		AllowDesktop:      permissions.AllowDesktop,
+	}
+	return out
+}
+
 func apiSSHCredentialFromStore(credential store.SSHCredential) apiSSHCredential {
 	return apiSSHCredential{
 		ID: credential.ID, OwnerType: credential.OwnerType, OwnerID: credential.OwnerID,
@@ -969,16 +1019,15 @@ func (a *App) resolveOwner(ctx context.Context, ownerType, ownerID, userID strin
 }
 
 func (a *App) targetVisibleToUser(ctx context.Context, target store.SSHTarget, user store.User) (bool, error) {
-	if user.IsSystemAdmin {
-		return true, nil
+	access, err := a.targetAccessForUser(ctx, target, user)
+	if err != nil {
+		return false, err
 	}
-	if target.OwnerType == store.OwnerOrganization {
-		member, err := a.store.Repository().GetOrganizationMember(ctx, target.OwnerID, user.ID)
-		if err == nil && (member.Role == store.RoleOwner || member.Role == store.RoleAdmin) {
-			return true, nil
-		}
-	}
-	return a.store.Repository().UserCanAccessTarget(ctx, user.ID, target.ID)
+	return access.Visible(), nil
+}
+
+func (a *App) targetAccessForUser(ctx context.Context, target store.SSHTarget, user store.User) (store.TargetAccess, error) {
+	return a.store.Repository().TargetAccessForUser(ctx, user.ID, target.ID)
 }
 
 var errOwnerAccess = errors.New("organization access required")

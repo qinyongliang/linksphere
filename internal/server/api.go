@@ -23,6 +23,7 @@ type apiUser struct {
 	IsSystemAdmin bool   `json:"is_system_admin"`
 	AuthProvider  string `json:"auth_provider"`
 	DisabledAt    string `json:"disabled_at,omitempty"`
+	DeletedAt     string `json:"deleted_at,omitempty"`
 }
 
 type apiOrganization struct {
@@ -109,6 +110,7 @@ func (a *App) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/admin/orgs/{id}", a.requireSystemAdmin(a.handleAdminDeleteOrganization))
 	mux.HandleFunc("GET /api/admin/orgs/{id}/members", a.requireSystemAdmin(a.handleAdminListOrganizationMembers))
 	mux.HandleFunc("PATCH /api/admin/orgs/{id}/members/{user_id}", a.requireSystemAdmin(a.handleAdminUpdateOrganizationMember))
+	mux.HandleFunc("DELETE /api/admin/orgs/{id}/members/{user_id}", a.requireSystemAdmin(a.handleAdminRemoveOrganizationMember))
 	mux.HandleFunc("POST /api/admin/orgs/{id}/transfer-owner", a.requireSystemAdmin(a.handleAdminTransferOrganizationOwner))
 	mux.HandleFunc("POST /api/orgs", a.requireUser(a.handleCreateOrganization))
 	mux.HandleFunc("GET /api/orgs", a.requireUser(a.handleListOrganizations))
@@ -137,6 +139,13 @@ func (a *App) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/targets", a.requireUser(a.handleListTargets))
 	mux.HandleFunc("POST /api/targets", a.requireUser(a.handleCreateTarget))
 	mux.HandleFunc("POST /api/targets/{id}/copy", a.requireUser(a.handleCopyTarget))
+	mux.HandleFunc("GET /api/targets/{id}/shares", a.requireUser(a.handleListTargetShares))
+	mux.HandleFunc("GET /api/targets/{id}/share-options", a.requireUser(a.handleListTargetShareOptions))
+	mux.HandleFunc("POST /api/targets/{id}/shares", a.requireUser(a.handleUpsertTargetShare))
+	mux.HandleFunc("POST /api/targets/{id}/shares/{organization_id}", a.requireUser(a.handleUpsertTargetShare))
+	mux.HandleFunc("PUT /api/targets/{id}/shares/{organization_id}", a.requireUser(a.handleUpsertTargetShare))
+	mux.HandleFunc("PATCH /api/targets/{id}/shares/{organization_id}", a.requireUser(a.handleUpsertTargetShare))
+	mux.HandleFunc("DELETE /api/targets/{id}/shares/{organization_id}", a.requireUser(a.handleDeleteTargetShare))
 	mux.HandleFunc("PATCH /api/targets/{id}", a.requireUser(a.handleUpdateTarget))
 	mux.HandleFunc("DELETE /api/targets/{id}", a.requireUser(a.handleDeleteTarget))
 	mux.HandleFunc("GET /api/targets/{id}/temporary-authorizations", a.requireUser(a.handleListTemporarySSHAuthorizations))
@@ -347,6 +356,9 @@ func apiUserFromStore(user store.User) apiUser {
 	}
 	if user.DisabledAt != nil {
 		out.DisabledAt = user.DisabledAt.Format(time.RFC3339)
+	}
+	if user.DeletedAt != nil {
+		out.DeletedAt = user.DeletedAt.Format(time.RFC3339)
 	}
 	return out
 }

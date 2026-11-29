@@ -71,7 +71,7 @@ func (a *App) desktopTarget(ctx context.Context, actorID, targetID string) (stor
 		return store.User{}, store.SSHTarget{}, err
 	}
 	user, err := a.store.Repository().GetUser(ctx, actorID)
-	if err != nil || user.DisabledAt != nil {
+	if err != nil || user.DisabledAt != nil || user.DeletedAt != nil {
 		return store.User{}, store.SSHTarget{}, errors.New("desktop account is unavailable")
 	}
 	target, err := a.store.Repository().GetSSHTarget(ctx, targetID)
@@ -82,11 +82,8 @@ func (a *App) desktopTarget(ctx context.Context, actorID, targetID string) (stor
 		return user, target, errors.New("desktop requires an Agent target")
 	}
 	if !user.IsSystemAdmin {
-		if _, err = a.store.Repository().GetOrganizationMember(ctx, target.OwnerID, user.ID); err != nil {
-			return user, target, errors.New("desktop target organization access required")
-		}
-		visible, err := a.targetVisibleToUser(ctx, target, user)
-		if err != nil || !visible {
+		access, err := a.targetAccessForUser(ctx, target, user)
+		if err != nil || !access.Allows(store.RequestDesktop) {
 			return user, target, errors.New("desktop target access denied")
 		}
 	}

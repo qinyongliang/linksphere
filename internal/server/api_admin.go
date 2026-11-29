@@ -254,6 +254,14 @@ func (a *App) handleAdminUpdateOrganizationMember(w http.ResponseWriter, r *http
 	a.updateOrganizationMemberRole(w, r, r.PathValue("id"), r.PathValue("user_id"))
 }
 
+func (a *App) handleAdminRemoveOrganizationMember(w http.ResponseWriter, r *http.Request, user store.User) {
+	if err := a.store.Repository().RemoveOrganizationMember(r.Context(), r.PathValue("id"), r.PathValue("user_id")); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (a *App) handleAdminTransferOrganizationOwner(w http.ResponseWriter, r *http.Request, user store.User) {
 	a.transferOrganizationOwner(w, r, r.PathValue("id"))
 }

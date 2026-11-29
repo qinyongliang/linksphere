@@ -80,7 +80,7 @@ func (a *communicationsAuthorizer) Authorize(ctx context.Context, binding servic
 		return errCommunicationsDenied
 	}
 	user, err := a.repo.GetUser(ctx, p.actorID)
-	if err != nil || user.ID != p.actorID || user.DisabledAt != nil {
+	if err != nil || user.ID != p.actorID || user.DisabledAt != nil || user.DeletedAt != nil {
 		return errCommunicationsDenied
 	}
 	target, err := a.repo.GetSSHTarget(ctx, binding.TargetID)

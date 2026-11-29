@@ -43,6 +43,7 @@ func TestOpenAppliesBastionSchema(t *testing.T) {
 		"organization_user_groups",
 		"organization_user_group_members",
 		"organization_user_group_targets",
+		"target_shares",
 		"organization_invites",
 		"user_public_keys",
 		"ssh_targets",
@@ -854,5 +855,180 @@ func TestRepositoryOrganizationMembersRolesAndOwnerTransfer(t *testing.T) {
 	}
 	if err := repo.RemoveOrganizationMember(ctx, org.ID, bob.ID); err == nil {
 		t.Fatalf("expected removing current owner to fail")
+	}
+}
+
+func TestRepositoryDeleteUserSoftDeletesAndRevokesCredentials(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "soft-delete.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	repo := st.Repository()
+
+	user, err := repo.CreateUser(ctx, CreateUserParams{
+		Email:        "deleted@example.com",
+		DisplayName:  "Deleted",
+		PasswordHash: []byte("hash"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := repo.CreateUser(ctx, CreateUserParams{
+		Email:        "owner@example.com",
+		DisplayName:  "Owner",
+		PasswordHash: []byte("hash"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	personal, err := repo.GetPersonalOrganizationForUser(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := repo.CreateSSHTarget(ctx, CreateSSHTargetParams{
+		OwnerType:      OwnerOrganization,
+		OwnerID:        personal.ID,
+		Alias:          "kept-target",
+		TargetType:     TargetDirect,
+		Host:           "127.0.0.1",
+		Port:           22,
+		RemoteUsername: "root",
+		AuthType:       AuthPassword,
+		CreatedBy:      user.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CreateMCPToken(ctx, CreateMCPTokenParams{
+		UserID:     user.ID,
+		Name:       "delete-me",
+		TokenHash:  []byte("soft-delete-token-hash"),
+		TokenValue: "gosshd_mcp_soft_delete",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CreatePublicKey(ctx, CreatePublicKeyParams{
+		UserID:        user.ID,
+		Name:          "delete-me",
+		AuthorizedKey: "ssh-ed25519 AAAA test",
+		Fingerprint:   "SHA256:soft-delete",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CreateSession(ctx, user.ID, []byte("soft-delete-session-hash"), time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	shared, err := repo.CreateOrganization(ctx, CreateOrganizationParams{Name: "Shared", Slug: "shared-delete", OwnerUserID: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AddOrganizationMember(ctx, shared.ID, user.ID, RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	owned, err := repo.CreateOrganization(ctx, CreateOrganizationParams{Name: "Owned", Slug: "owned-delete", OwnerUserID: user.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := repo.DeleteUser(ctx, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := repo.GetUser(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.DeletedAt == nil || loaded.DisabledAt == nil || loaded.IsSystemAdmin {
+		t.Fatalf("deleted user flags mismatch: %#v", loaded)
+	}
+	users, err := repo.ListUsers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, listed := range users {
+		if listed.ID == user.ID {
+			t.Fatalf("soft-deleted user listed: %#v", users)
+		}
+	}
+	if _, err := repo.GetMCPTokenByHash(ctx, []byte("soft-delete-token-hash")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("MCP token should be revoked, got %v", err)
+	}
+	if _, err := repo.GetUserByPublicKeyFingerprint(ctx, "SHA256:soft-delete"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SSH public key should be revoked, got %v", err)
+	}
+	if _, err := repo.GetSessionByTokenHash(ctx, []byte("soft-delete-session-hash")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("session should be revoked, got %v", err)
+	}
+	if _, err := repo.GetOrganizationMember(ctx, shared.ID, user.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("soft-deleted member should be removed from shared org, got %v", err)
+	}
+	members, err := repo.ListOrganizationMembers(ctx, owned.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members) != 0 {
+		t.Fatalf("soft-deleted owner should not be listed: %#v", members)
+	}
+	if _, err := repo.GetSSHTarget(ctx, target.ID); err != nil {
+		t.Fatalf("soft delete should retain owned SSH targets: %v", err)
+	}
+}
+
+func TestRepositoryTargetShareCapabilitiesAndCascade(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "target-shares.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	repo := st.Repository()
+	owner, err := repo.CreateUser(ctx, CreateUserParams{Email: "share-owner@example.com", DisplayName: "Owner", PasswordHash: []byte("hash")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient, err := repo.CreateUser(ctx, CreateUserParams{Email: "share-recipient@example.com", DisplayName: "Recipient", PasswordHash: []byte("hash")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerOrg, err := repo.CreateOrganization(ctx, CreateOrganizationParams{Name: "Owner Org", Slug: "share-owner-org", OwnerUserID: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipientOrg, err := repo.CreateOrganization(ctx, CreateOrganizationParams{Name: "Recipient Org", Slug: "share-recipient-org", OwnerUserID: recipient.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := repo.CreateSSHTarget(ctx, CreateSSHTargetParams{
+		OwnerType: OwnerOrganization, OwnerID: ownerOrg.ID, Alias: "shared-node", TargetType: TargetDirect,
+		Host: "192.0.2.30", Port: 22, RemoteUsername: "root", AuthType: AuthPassword, CreatedBy: owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpsertTargetShare(ctx, UpsertTargetShareParams{
+		TargetID: target.ID, OrganizationID: recipientOrg.ID, AllowSSH: true, AllowPortForward: true, CreatedBy: owner.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	access, err := repo.TargetAccessForUser(ctx, recipient.ID, target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !access.Shared || !access.Allows(RequestShell) || !access.Allows(RequestForward) || access.Allows(RequestWebTerminal) {
+		t.Fatalf("share access mismatch: %+v", access)
+	}
+	sharedTargets, err := repo.ListSSHTargetsFiltered(ctx, SSHTargetFilter{SharedToOrganizationID: recipientOrg.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sharedTargets) != 1 || sharedTargets[0].ID != target.ID {
+		t.Fatalf("shared target listing mismatch: %+v", sharedTargets)
+	}
+	if err := repo.DeleteSSHTarget(ctx, target.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetTargetShare(ctx, target.ID, recipientOrg.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("target delete should cascade share: %v", err)
 	}
 }
