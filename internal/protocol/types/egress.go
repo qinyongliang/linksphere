@@ -175,17 +175,17 @@ func (e EgressSpec) Key() string {
 	if n.IPv6Mode != EgressIPv6Pool {
 		return ""
 	}
-	return n.PoolStart + "/" + n.PoolMode
+	return n.PoolStart + "/" + n.PoolMode + "/" + n.Interface
 }
 
 // PortRule is one listen port of a port-forwarding configuration. A tunnel with
 // several rules listens on several ports, each with its own transports,
 // destination and egress selection.
 type PortRule struct {
-	ID              string      `json:"id"`
-	Name            string      `json:"name,omitempty"`
-	ListenHost      string      `json:"listen_host,omitempty"`
-	ListenPort      int         `json:"listen_port"`
+	ID         string `json:"id"`
+	Name       string `json:"name,omitempty"`
+	ListenHost string `json:"listen_host,omitempty"`
+	ListenPort int    `json:"listen_port"`
 	// ListenPortEnd turns the rule into an inclusive port range such as
 	// 10000-11000. Zero means the rule listens on ListenPort only.
 	ListenPortEnd int `json:"listen_port_end,omitempty"`

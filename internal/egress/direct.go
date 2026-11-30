@@ -27,7 +27,10 @@ func (d *directDialer) DialContext(ctx context.Context, network, address string)
 		return nil, errors.New("unsupported forward network")
 	}
 	dialNetwork := network
-	source := d.sourceAddress()
+	source, err := d.sourceAddress()
+	if err != nil {
+		return nil, err
+	}
 	switch d.spec.Family {
 	case protocoltypes.EgressFamilyIPv4:
 		dialNetwork = network + "4"
@@ -49,8 +52,10 @@ func (d *directDialer) DialContext(ctx context.Context, network, address string)
 	}
 	// A pinned source address already selects the interface; also binding the
 	// device breaks PPPoE links, where the route is pinned to the ppp device.
+	// Pool addresses live on lsv6pool, so the interface field only selects the
+	// prefix to follow, not a device to bind the outbound socket to.
 	device := d.spec.Interface
-	if d.spec.IPv6Mode == protocoltypes.EgressIPv6Interface {
+	if d.spec.IPv6Mode == protocoltypes.EgressIPv6Interface || d.spec.IPv6Mode == protocoltypes.EgressIPv6Pool {
 		device = ""
 	}
 	control, err := socketControl(device, d.spec.IPv6Mode == protocoltypes.EgressIPv6Pool)
@@ -68,25 +73,43 @@ func (d *directDialer) DialContext(ctx context.Context, network, address string)
 	return conn, nil
 }
 
-func (d *directDialer) sourceAddress() net.IP {
+// sourceAddress resolves the source for one connection. A pool allocation that
+// could not be assigned locally is reported instead of dialling with an address
+// whose replies will never reach this host.
+func (d *directDialer) sourceAddress() (net.IP, error) {
 	switch d.spec.IPv6Mode {
 	case protocoltypes.EgressIPv6Pool:
 		if d.pool == nil {
-			return nil
+			return nil, errors.New("IPv6 pool allocator unavailable")
 		}
-		return d.pool.Next().IP
+		allocation := d.pool.Next()
+		if allocation.ProvisionError != "" {
+			return nil, fmt.Errorf("IPv6 pool address %s is not assigned on the exit machine: %s", allocation.IP, allocation.ProvisionError)
+		}
+		return allocation.IP, nil
 	case protocoltypes.EgressIPv6Interface:
 		addresses, err := interfaceIPv6(d.spec.Interface)
-		if err != nil || len(addresses) == 0 {
-			return nil
+		if err != nil {
+			return nil, fmt.Errorf("egress interface %s: %w", d.spec.Interface, err)
 		}
-		return addresses[0]
+		if len(addresses) == 0 {
+			return nil, fmt.Errorf("egress interface %s has no global IPv6 address", d.spec.Interface)
+		}
+		return addresses[0], nil
 	}
-	return nil
+	return nil, nil
 }
 
-// interfaceIPv6 lists global unicast addresses of one interface.
-func interfaceIPv6(name string) ([]net.IP, error) {
+// interfaceIPv6Address keeps the host address and the prefix it was configured
+// with. The prefix length matters: a PPPoE WAN may carry a /64 while a
+// DHCPv6-PD LAN link carries the delegated /56 or /60.
+type interfaceIPv6Address struct {
+	IP  net.IP
+	Net *net.IPNet
+}
+
+// interfaceIPv6Addresses lists global unicast addresses of one interface.
+func interfaceIPv6Addresses(name string) ([]interfaceIPv6Address, error) {
 	iface, err := net.InterfaceByName(name)
 	if err != nil {
 		return nil, err
@@ -95,19 +118,32 @@ func interfaceIPv6(name string) ([]net.IP, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []net.IP
+	var out []interfaceIPv6Address
 	for _, addr := range addrs {
-		ip, _, err := net.ParseCIDR(addr.String())
+		ip, network, err := net.ParseCIDR(addr.String())
 		if err != nil || ip.To4() != nil || !isGlobalIPv6(ip) {
 			continue
 		}
-		out = append(out, ip)
+		out = append(out, interfaceIPv6Address{IP: ip, Net: network})
+	}
+	return out, nil
+}
+
+// interfaceIPv6 lists global unicast addresses of one interface.
+func interfaceIPv6(name string) ([]net.IP, error) {
+	addresses, err := interfaceIPv6Addresses(name)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]net.IP, 0, len(addresses))
+	for _, address := range addresses {
+		out = append(out, address.IP)
 	}
 	return out, nil
 }
 
 func isGlobalIPv6(ip net.IP) bool {
-	if ip == nil || ip.To4() != nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	if ip == nil || ip.To4() != nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
 		return false
 	}
 	return true

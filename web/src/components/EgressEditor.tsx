@@ -54,6 +54,7 @@ const enEgress = {
   sourcePool: "IPv6 pool",
   familyTip: "Which protocol family is used to dial the destination.",
   nicTip: "Always send through this network interface, for example to pick one WAN.",
+  poolIfaceTip: "Optional. When set, the pool follows this interface's current IPv6 prefix using its actual length, so a rotating PPPoE or delegated prefix keeps working; only the bits below that prefix length are kept from the pool start.",
   poolStartTip: "First address of the range that new connections draw from.",
   poolSizeTip: "How many addresses the range covers.",
   poolModeTip: "Random takes any address per connection; sequential advances from the previous one.",
@@ -112,6 +113,7 @@ const zhEgress: typeof enEgress = {
   sourcePool: "IPv6 地址池",
   familyTip: "连接目标时用 IPv4 还是 IPv6；自动选择由 DNS 结果决定。",
   nicTip: "固定从这张网卡发出，多线路时用来指定走哪条。",
+  poolIfaceTip: "可选。选择后地址池跟随该网卡当前的 IPv6 前缀（按实际前缀长度），PPPoE 或委派前缀变化时无需改池；只保留池起始地址在该前缀之下的偏移位。",
   poolStartTip: "给新连接分配地址的范围起点。",
   poolSizeTip: "这个范围里有多少个地址可用。",
   poolModeTip: "随机：每条连接随机取一个；顺序：在上一个地址基础上递增。",
@@ -161,6 +163,7 @@ export function compactEgress(spec: EgressSpec): EgressSpec {
   }
   if (out.ipv6_mode === "interface" && n.interface) out.interface = n.interface;
   if (out.ipv6_mode === "pool") {
+    if (n.interface) out.interface = n.interface;
     out.pool_start = n.pool_start;
     out.pool_size = n.pool_size;
   }
@@ -200,7 +203,8 @@ export function egressSummary(spec: EgressSpec | undefined, w: EgressWords): str
   const n = normalizeEgress(spec);
   if (n.mode === "proxy") return `${w.upstreamProxy} ${n.proxy_url || "—"}`;
   if (n.ipv6_mode === "pool") {
-    return `${w.ipv6Pool} ${n.pool_start || "—"} · ${n.pool_mode === "sticky" ? w.sticky : w.rotate}`;
+    const follow = n.interface ? ` · ${n.interface}` : "";
+    return `${w.ipv6Pool} ${n.pool_start || "—"}${follow} · ${n.pool_mode === "sticky" ? w.sticky : w.rotate}`;
   }
   if (n.ipv6_mode === "interface") return `${w.pinnedNIC} ${n.interface || "—"} · IPv6`;
   return `${w.hostEgress} ${familyShort(n.family)}`;
@@ -314,6 +318,7 @@ export function EgressEditor({
         mode: "direct",
         family,
         ipv6_mode: "pool",
+        interface: draft.interface || interfaces[0]?.name,
         pool_start: draft.pool_start || recommendedPool || undefined,
         pool_size: draft.pool_size || 64,
         pool_mode: draft.pool_mode || "rotate",
@@ -434,6 +439,25 @@ export function EgressEditor({
         <div className="egress-row">
           <label className="field">
             <span>
+              {w.nic}
+              {tip(w.poolIfaceTip)}
+            </span>
+            <Select<string | undefined>
+              aria-label={w.nic}
+              className="egress-nic"
+              allowClear
+              value={draft.interface}
+              placeholder={w.nicPlaceholder}
+              disabled={!supported || interfaces.length === 0}
+              onChange={(name) => update({ interface: name })}
+              options={interfaces.map((iface) => {
+                const address = globalIPv6(iface);
+                return { value: iface.name, label: address ? `${iface.name} · ${address.address}` : iface.name };
+              })}
+            />
+          </label>
+          <label className="field">
+            <span>
               {w.poolStart}
               {tip(w.poolStartTip)}
             </span>
@@ -481,7 +505,11 @@ export function EgressEditor({
             <Button
               size="small"
               onClick={() =>
-                update({ pool_start: recommendedPool, pool_size: draft.pool_size || 64 })
+                update({
+                  interface: draft.interface || interfaces[0]?.name,
+                  pool_start: recommendedPool,
+                  pool_size: draft.pool_size || 64,
+                })
               }
             >
               {w.useRecommended} {recommendedPool}

@@ -36,6 +36,16 @@ The rule carries an optional egress selection:
   member every connection; "sticky" advances from the previous address by a random
   increment, which keeps a stable address per client while spreading clients over
   the prefix.
+  When "interface" is also set, the pool follows that interface's current IPv6
+  prefix. The prefix length is read from the interface address (or from a route
+  for a point-to-point /128 link); it is not assumed to be /64. Only the bits
+  below the prefix length are kept from "pool_start", so a delegated /56 or /60
+  keeps its subnet and interface identifier as the pool offset. This is the
+  supported setup for a PPPoE or DHCPv6 link whose delegated prefix changes while
+  the tunnel is running. Leave "interface" empty for a static prefix that is
+  routed to the host but not assigned to a local interface.
+  In pool mode the interface is a prefix selector, not a socket binding: the
+  allocated addresses live on lsv6pool and the source address selects the route.
 * "mode": "proxy" tunnels the TCP connection through an upstream SOCKS5 or HTTP
   CONNECT proxy reachable from the exit machine. Credentials may be embedded in the
   URL. UDP is not tunnelled.
@@ -103,18 +113,36 @@ force IPv4 or IPv6 for the outgoing connection.
 | --- | --- | --- |
 | host default, family restriction | exit Agent or bastion | none |
 | pinned interface | exit Agent or bastion | Linux (SO_BINDTODEVICE) |
-| IPv6 pool | exit Agent or bastion | Linux, delegated prefix routed to the host |
+| IPv6 pool | exit Agent or bastion | Linux, CAP_NET_ADMIN or pre-assigned addresses |
 | upstream proxy | exit Agent or bastion | proxy reachable from the exit |
 
 SSH-only exit machines cannot be queried for interfaces and do not expose the
 socket, so advanced egress is rejected at save time. Keep the default egress for
 those, or use SSH dynamic forwarding on that machine.
 
-Pool allocation is process-local and keyed by (machine, pool_start, pool_mode). The
-exit Agent assigns each allocated address to a dedicated dummy device (lsv6pool)
-so replies are delivered to the machine, then binds it as the source address.
-Without root it falls back to IPV6_FREEBIND, which can send but cannot receive, so
-a delegated prefix routed to the machine and a root Agent are the supported setup.
+Pool allocation is process-local and keyed by (machine, pool_start, pool_mode,
+interface). The exit Agent assigns each allocated address to a dedicated dummy
+device (lsv6pool) so replies are delivered to the machine, then binds it as the
+source address. The service needs CAP_NET_ADMIN (or a host-side service that
+pre-assigns the addresses); an address that cannot be assigned fails the
+connection with an explicit error instead of sending from a source that can never
+receive a reply.
+
+For a containerised bastion, grant the capability explicitly:
+
+    services:
+      gosshd-server:
+        cap_add: ["NET_ADMIN"]
+
+An interface-backed pool re-reads the interface at most every ten seconds. After a
+PPPoE reconnect it moves the pool to the new prefix while keeping the configured
+offset, so no configuration edit is needed. The pool members still live inside one
+on-link /64: for a delegated /56 or /60, the subnet bits come from "pool_start"
+and the interface identifier stays unchanged. Old addresses may remain on
+lsv6pool until the device is recreated; they are not used for new connections.
+When DHCPv6-PD puts the delegated route on a LAN interface while the WAN address
+is a /128, pin the LAN interface (the one that carries the delegated prefix), not
+the WAN link address.
 
 ## Console and MCP
 

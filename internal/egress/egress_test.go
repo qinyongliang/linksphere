@@ -162,16 +162,74 @@ func TestPoolAllocationSurvivesProvisioningFailure(t *testing.T) {
 // TestPoolKeepsPrefixHighBits proves the allocated address keeps the upper 64
 // bits of pool_start; only the interface identifier advances.
 func TestPoolKeepsPrefixHighBits(t *testing.T) {
-	p := newPool(protocoltypes.EgressSpec{PoolStart: "240e:39f:9:d485::1000", PoolSize: 8, PoolMode: protocoltypes.EgressPoolRotate})
+	p := newPool(protocoltypes.EgressSpec{PoolStart: "2001:db8:1::1000", PoolSize: 8, PoolMode: protocoltypes.EgressPoolRotate})
 	alloc := p.Next()
-	if got := alloc.IP.String(); !strings.HasPrefix(got, "240e:39f:9:d485:") {
+	if got := alloc.IP.String(); !strings.HasPrefix(got, "2001:db8:1:") {
 		t.Fatalf("prefix lost in allocation: %s", got)
 	}
-	want := binary.BigEndian.Uint64(net.ParseIP("240e:39f:9:d485::").To16()[:8])
+	want := binary.BigEndian.Uint64(net.ParseIP("2001:db8:1::").To16()[:8])
 	if got := binary.BigEndian.Uint64(alloc.IP[:8]); got != want {
 		t.Fatalf("upper half changed: %x", got)
 	}
 	if got := binary.BigEndian.Uint64(alloc.IP[8:]); got < 0x1000 || got >= 0x1008 {
 		t.Fatalf("interface id outside pool: %x", got)
+	}
+}
+
+// TestRebasePoolPrefixKeepsOffset proves a delegated-prefix change only swaps
+// the network half; the configurable pool offset and member index stay put.
+func TestRebasePoolPrefixKeepsOffset(t *testing.T) {
+	base := net.ParseIP("2001:db8:1111:1200::3000")
+	prefix := &net.IPNet{IP: net.ParseIP("2001:db8:2222:3400::"), Mask: net.CIDRMask(64, 128)}
+	got := rebasePoolPrefix(base, prefix).String()
+	if got != "2001:db8:2222:3400::3000" {
+		t.Fatalf("unexpected rebased address: %s", got)
+	}
+}
+
+// TestRebasePoolPrefixUsesActualLength proves a delegated /56 keeps the subnet
+// and interface identifier bits instead of treating the prefix as /64.
+func TestRebasePoolPrefixUsesActualLength(t *testing.T) {
+	base := net.ParseIP("2001:db8:1111:12ab::3000")
+	prefix := &net.IPNet{IP: net.ParseIP("2001:db8:2222:3400::"), Mask: net.CIDRMask(56, 128)}
+	if got := rebasePoolPrefix(base, prefix).String(); got != "2001:db8:2222:34ab::3000" {
+		t.Fatalf("unexpected /56 rebased address: %s", got)
+	}
+}
+
+func TestRebasePoolPrefixUsesActualNibble(t *testing.T) {
+	base := net.ParseIP("2001:db8:1111:12ab::3000")
+	prefix := &net.IPNet{IP: net.ParseIP("2001:db8:2222:3400::"), Mask: net.CIDRMask(60, 128)}
+	if got := rebasePoolPrefix(base, prefix).String(); got != "2001:db8:2222:340b::3000" {
+		t.Fatalf("unexpected /60 rebased address: %s", got)
+	}
+}
+
+func TestPoolKeySeparatesInterfaces(t *testing.T) {
+	a := protocoltypes.EgressSpec{IPv6Mode: protocoltypes.EgressIPv6Pool, PoolStart: "2001:db8:1::3000", PoolSize: 16, Interface: "ppp0"}
+	b := protocoltypes.EgressSpec{IPv6Mode: protocoltypes.EgressIPv6Pool, PoolStart: "2001:db8:1::3000", PoolSize: 16, Interface: "eth0"}
+	if a.Key() == b.Key() {
+		t.Fatal("pools on different interfaces must not share one allocation sequence")
+	}
+}
+
+func TestParseIPv6RoutePrefixPicksLongestOnInterface(t *testing.T) {
+	fixture := strings.Join([]string{
+		"00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000003 ppp0",
+		"fe800000000000000000000000000000 0a 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001 ppp0",
+		"20010db8123456000000000000000000 38 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001 ppp0",
+		"20010db8123456010000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001 ppp0",
+		"20010db8abcd00000000000000000000 30 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001 eth0",
+	}, "\n")
+	got := parseIPv6RoutePrefix(strings.NewReader(fixture), "ppp0", 64)
+	if got == nil || got.String() != "2001:db8:1234:5601::/64" {
+		t.Fatalf("unexpected route prefix: %v", got)
+	}
+	got = parseIPv6RoutePrefix(strings.NewReader(fixture), "eth0", 64)
+	if got == nil || got.String() != "2001:db8:abcd::/48" {
+		t.Fatalf("unexpected eth0 route prefix: %v", got)
+	}
+	if got := parseIPv6RoutePrefix(strings.NewReader(fixture), "ppp0", 63); got == nil || got.String() != "2001:db8:1234:5600::/56" {
+		t.Fatalf("unexpected delegated prefix: %v", got)
 	}
 }
