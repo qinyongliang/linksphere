@@ -210,6 +210,7 @@ func TestUnixInstallerLegacySystemctl(t *testing.T) {
 		{name: "existing", output: "LoadState=loaded", status: "0", wantStop: true},
 		{name: "missing", output: "LoadState=not-found", status: "0"},
 		{name: "missing-nonzero", output: "LoadState=not-found", status: "1"},
+		{name: "legacy-missing-nonzero", output: "Unit linksphere-agent.service could not be found.", status: "1"},
 		{name: "manager-error", output: "", status: "1", wantError: true},
 		{name: "loaded-error", output: "LoadState=loaded", status: "1", wantError: true},
 		{name: "empty-output", output: "", status: "0", wantError: true},

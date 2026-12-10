@@ -1,10 +1,15 @@
 # Linux service migration keeps the existing identity directory and retry budget.
 linux_agent_load_state() {
   # Older systemd releases do not support --value.
-  if state="$(systemctl show --property=LoadState "$1.service")"; then
+  unit="$1.service"
+  if state="$(LC_ALL=C systemctl show --property=LoadState "$unit" 2>&1)"; then
     :
   else
-    [ "$state" = LoadState=not-found ] || { echo 'Cannot inspect the existing agent service.' >&2; return 1; }
+    # systemd 219 reports a missing unit on stderr instead of LoadState=not-found.
+    case "$state" in
+      LoadState=not-found|"Unit $unit could not be found.") state=LoadState=not-found ;;
+      *) echo 'Cannot inspect the existing agent service.' >&2; return 1 ;;
+    esac
   fi
   case "$state" in
     LoadState=not-found|LoadState=loaded|LoadState=masked|LoadState=error|LoadState=bad-setting|LoadState=merged|LoadState=stub) printf '%s\n' "${state#LoadState=}" ;;
