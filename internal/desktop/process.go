@@ -114,7 +114,7 @@ func (p *process) call(req Request) (Response, error) {
 	}
 	var res Response
 	if err = json.Unmarshal(p.out.Bytes(), &res); err != nil {
-		return res, errors.New("invalid desktop helper response")
+		return res, fmt.Errorf("invalid desktop helper response: %w", err)
 	}
 	if res.ID != req.ID {
 		return res, errors.New("desktop helper response id mismatch")
@@ -190,6 +190,7 @@ func serveWithStarter(ctx context.Context, rw io.ReadWriteCloser, cfg Config, st
 		res, callError := p.call(req)
 		operation.Stop()
 		if callError != nil {
+			_ = writeResponse(rw, errorResponse(req.ID, fmt.Errorf("desktop helper failed: %w", callError)))
 			return fmt.Errorf("desktop helper failed: %w", callError)
 		}
 		if err = writeResponse(rw, res); err != nil {
