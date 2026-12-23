@@ -43,6 +43,10 @@ export type MCPToken = {
   name: string;
   token_value?: string;
   tool_groups?: string[];
+  allowed_target_ids?: string[];
+  allowed_folder_ids?: string[];
+  allowed_tags?: string[];
+  read_only_hint?: boolean;
   created_at: string;
   last_used_at?: string;
 };

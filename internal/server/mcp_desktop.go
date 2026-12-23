@@ -78,6 +78,9 @@ func (a *App) desktopTarget(ctx context.Context, actorID, targetID string) (stor
 	if err != nil {
 		return user, target, err
 	}
+	if err := a.requireMCPTargetInScope(ctx, target); err != nil {
+		return user, target, err
+	}
 	if target.TargetType != store.TargetAgent || target.AgentID == "" {
 		return user, target, errors.New("desktop requires an Agent target")
 	}

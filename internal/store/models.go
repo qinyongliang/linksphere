@@ -121,14 +121,18 @@ type PublicKey struct {
 }
 
 type MCPToken struct {
-	ID         string
-	UserID     string
-	Name       string
-	TokenHash  []byte
-	TokenValue string
-	ToolGroups []string
-	LastUsedAt *time.Time
-	CreatedAt  time.Time
+	ID               string
+	UserID           string
+	Name             string
+	TokenHash        []byte
+	TokenValue       string
+	ToolGroups       []string
+	AllowedTargetIDs []string
+	AllowedFolderIDs []string
+	AllowedTags      []string
+	ReadOnlyHint     bool
+	LastUsedAt       *time.Time
+	CreatedAt        time.Time
 }
 
 type SSHTarget struct {
@@ -500,17 +504,25 @@ type CreatePublicKeyParams struct {
 }
 
 type CreateMCPTokenParams struct {
-	UserID     string
-	Name       string
-	TokenHash  []byte
-	TokenValue string
-	ToolGroups []string
+	UserID           string
+	Name             string
+	TokenHash        []byte
+	TokenValue       string
+	ToolGroups       []string
+	AllowedTargetIDs []string
+	AllowedFolderIDs []string
+	AllowedTags      []string
+	ReadOnlyHint     bool
 }
 
 type UpdateMCPTokenParams struct {
-	UserID     string
-	TokenID    string
-	ToolGroups []string
+	UserID           string
+	TokenID          string
+	ToolGroups       []string
+	AllowedTargetIDs []string
+	AllowedFolderIDs []string
+	AllowedTags      []string
+	ReadOnlyHint     bool
 }
 
 type CreateSSHTargetParams struct {

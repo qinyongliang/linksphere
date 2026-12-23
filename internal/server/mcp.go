@@ -16,9 +16,23 @@ type mcpOK struct {
 	OK bool `json:"ok"`
 }
 
+type mcpTargetScopeKey struct{}
+
+type mcpTargetScope struct {
+	TargetIDs []string
+	FolderIDs []string
+	Tags      []string
+}
+
+func (s mcpTargetScope) restricted() bool {
+	return len(s.TargetIDs) > 0 || len(s.FolderIDs) > 0 || len(s.Tags) > 0
+}
+
 type mcpActor struct {
 	User           store.User
 	ToolGroups     map[string]bool
+	TargetScope    mcpTargetScope
+	ReadOnlyHint   bool
 	Runtime        apiRuntime
 	communications *communicationsPrincipal
 }
@@ -47,20 +61,24 @@ func (a *App) mcpHandlerWithServer(newServer func(mcpActor) *mcp.Server) http.Ha
 		requestContext, release := withCommunicationsRequestLifetime(r.Context())
 		defer release()
 		requestContext = context.WithValue(requestContext, mcpSessionSourceIPKey{}, sshSourceIPFromRequest(r))
+		requestContext = context.WithValue(requestContext, mcpTargetScopeKey{}, actor.TargetScope)
 		r = r.WithContext(context.WithValue(requestContext, communicationsPrincipalKey{}, principal))
 		handler.ServeHTTP(w, r)
 	})
 }
 
 func (a *App) actorForMCPRequest(r *http.Request) (mcpActor, error) {
-	if user, err := a.userForRequest(r); err == nil {
-		runtimeInfo, err := a.runtimeInfo(r.Context(), r)
-		if err != nil {
-			return mcpActor{}, err
+	tokenValue := strings.TrimSpace(r.URL.Query().Get("token"))
+	if tokenValue == "" {
+		if user, err := a.userForRequest(r); err == nil {
+			runtimeInfo, err := a.runtimeInfo(r.Context(), r)
+			if err != nil {
+				return mcpActor{}, err
+			}
+			return mcpActor{User: user, ToolGroups: allMCPToolGroups(), Runtime: runtimeInfo}, nil
 		}
-		return mcpActor{User: user, ToolGroups: allMCPToolGroups(), Runtime: runtimeInfo}, nil
+		tokenValue = bearerToken(r)
 	}
-	tokenValue := bearerToken(r)
 	if tokenValue == "" {
 		return mcpActor{}, store.ErrNotFound
 	}
@@ -85,7 +103,19 @@ func (a *App) actorForMCPRequest(r *http.Request) (mcpActor, error) {
 	}
 	principal := &communicationsPrincipal{actorID: user.ID, tokenID: token.ID}
 	copy(principal.tokenHash[:], codeHash(tokenValue))
-	return mcpActor{User: user, ToolGroups: mcpToolGroupSet(token.ToolGroups), Runtime: runtimeInfo, communications: principal}, nil
+	scope := mcpTargetScope{
+		TargetIDs: append([]string(nil), token.AllowedTargetIDs...),
+		FolderIDs: append([]string(nil), token.AllowedFolderIDs...),
+		Tags:      append([]string(nil), token.AllowedTags...),
+	}
+	return mcpActor{
+		User:           user,
+		ToolGroups:     mcpToolGroupSet(token.ToolGroups),
+		TargetScope:    scope,
+		ReadOnlyHint:   token.ReadOnlyHint,
+		Runtime:        runtimeInfo,
+		communications: principal,
+	}, nil
 }
 
 func bearerToken(r *http.Request) string {
@@ -175,10 +205,14 @@ func (a *App) mcpListTargets(ctx context.Context, actor store.User, userID strin
 				filtered = append(filtered, target)
 			}
 		}
-		return filtered, nil
+		return a.filterMCPTargetsByScope(ctx, filtered)
 	}
 	if actor.IsSystemAdmin && strings.TrimSpace(in.UserID) == "" {
-		return a.store.Repository().ListSSHTargetsFiltered(ctx, store.SSHTargetFilter{Tags: in.Tags})
+		targets, err := a.store.Repository().ListSSHTargetsFiltered(ctx, store.SSHTargetFilter{Tags: in.Tags})
+		if err != nil {
+			return nil, err
+		}
+		return a.filterMCPTargetsByScope(ctx, targets)
 	}
 	orgs, err := a.store.Repository().ListOrganizationsForUser(ctx, userID)
 	if err != nil {
@@ -224,7 +258,152 @@ func (a *App) mcpListTargets(ctx context.Context, actor store.User, userID strin
 			out = append(out, target)
 		}
 	}
+	return a.filterMCPTargetsByScope(ctx, out)
+}
+
+func mcpTargetScopeFromContext(ctx context.Context) mcpTargetScope {
+	scope, _ := ctx.Value(mcpTargetScopeKey{}).(mcpTargetScope)
+	return scope
+}
+
+func (a *App) mcpTargetAllowed(ctx context.Context, target store.SSHTarget) (bool, error) {
+	scope := mcpTargetScopeFromContext(ctx)
+	if !scope.restricted() {
+		return true, nil
+	}
+	for _, id := range scope.TargetIDs {
+		if id == target.ID {
+			return true, nil
+		}
+	}
+	if len(scope.Tags) > 0 && len(target.Tags) > 0 {
+		allowedTags := map[string]bool{}
+		for _, tag := range scope.Tags {
+			if t := strings.TrimSpace(strings.ToLower(tag)); t != "" {
+				allowedTags[t] = true
+			}
+		}
+		for _, tag := range target.Tags {
+			if allowedTags[strings.TrimSpace(strings.ToLower(tag))] {
+				return true, nil
+			}
+		}
+	}
+	if len(scope.FolderIDs) > 0 && target.FolderID != "" {
+		allowedFolders := map[string]bool{}
+		for _, id := range scope.FolderIDs {
+			if id != "" {
+				allowedFolders[id] = true
+			}
+		}
+		if allowedFolders[target.FolderID] {
+			return true, nil
+		}
+		folders, err := a.store.Repository().ListTargetFolders(ctx, target.OwnerType, target.OwnerID)
+		if err != nil {
+			return false, err
+		}
+		parentByID := make(map[string]string, len(folders))
+		for _, folder := range folders {
+			parentByID[folder.ID] = folder.ParentID
+		}
+		seen := map[string]bool{}
+		for cur := target.FolderID; cur != "" && !seen[cur]; cur = parentByID[cur] {
+			seen[cur] = true
+			if allowedFolders[cur] {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (a *App) requireMCPTargetInScope(ctx context.Context, target store.SSHTarget) error {
+	allowed, err := a.mcpTargetAllowed(ctx, target)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return errors.New("target is outside the allowed scope for this MCP token")
+	}
+	return nil
+}
+
+func (a *App) requireMCPTargetIDInScope(ctx context.Context, targetID string) error {
+	if !mcpTargetScopeFromContext(ctx).restricted() || strings.TrimSpace(targetID) == "" {
+		return nil
+	}
+	target, err := a.store.Repository().GetSSHTarget(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	return a.requireMCPTargetInScope(ctx, target)
+}
+
+func (a *App) requireMCPTunnelInScope(ctx context.Context, cfg store.TunnelConfig) error {
+	if !mcpTargetScopeFromContext(ctx).restricted() {
+		return nil
+	}
+	if err := a.requireMCPTargetIDInScope(ctx, cfg.EntryTargetID); err != nil {
+		return err
+	}
+	if err := a.requireMCPTargetIDInScope(ctx, cfg.ExitTargetID); err != nil {
+		return err
+	}
+	if cfg.HTTP != nil {
+		for _, server := range cfg.HTTP.Servers {
+			for _, loc := range server.Locations {
+				if err := a.requireMCPTargetIDInScope(ctx, loc.ExitTargetID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (a *App) filterMCPTargetsByScope(ctx context.Context, targets []store.SSHTarget) ([]store.SSHTarget, error) {
+	scope := mcpTargetScopeFromContext(ctx)
+	if !scope.restricted() {
+		return targets, nil
+	}
+	out := make([]store.SSHTarget, 0, len(targets))
+	for _, target := range targets {
+		allowed, err := a.mcpTargetAllowed(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			out = append(out, target)
+		}
+	}
 	return out, nil
+}
+
+func mcpReadOnlyHintMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		res, err := next(ctx, method, req)
+		if err == nil {
+			if list, ok := res.(*mcp.ListToolsResult); ok {
+				falseVal := false
+				for i, tool := range list.Tools {
+					if tool == nil {
+						continue
+					}
+					toolCopy := *tool
+					ann := mcp.ToolAnnotations{}
+					if tool.Annotations != nil {
+						ann = *tool.Annotations
+					}
+					ann.ReadOnlyHint = true
+					ann.DestructiveHint = &falseVal
+					toolCopy.Annotations = &ann
+					list.Tools[i] = &toolCopy
+				}
+			}
+		}
+		return res, err
+	}
 }
 
 func (a *App) filterMCPTargets(ctx context.Context, targets []store.SSHTarget, userID string, bypass bool) ([]store.SSHTarget, error) {
@@ -270,6 +449,13 @@ func (a *App) addMCPSessionTools(s *mcp.Server, actor store.User) {
 			}
 			out := mcpSessionListOutput{Sessions: []mcpSessionInfo{}}
 			for _, item := range a.terminalSessions.listForUser(actor.ID) {
+				if mcpTargetScopeFromContext(ctx).restricted() {
+					if target, err := a.store.Repository().GetSSHTarget(ctx, item.TargetID); err != nil {
+						continue
+					} else if allowed, err := a.mcpTargetAllowed(ctx, target); err != nil || !allowed {
+						continue
+					}
+				}
 				out.Sessions = append(out.Sessions, mcpSessionInfoFromTerminal(item))
 			}
 			return nil, out, nil
@@ -338,6 +524,9 @@ func (a *App) addMCPSessionTools(s *mcp.Server, actor store.User) {
 			if err != nil {
 				return nil, mcpOK{}, err
 			}
+			if err := a.requireMCPTargetInScope(ctx, session.target); err != nil {
+				return nil, mcpOK{}, err
+			}
 			if err := session.interrupt(); err != nil {
 				return nil, mcpOK{}, err
 			}
@@ -353,6 +542,9 @@ func (a *App) addMCPSessionTools(s *mcp.Server, actor store.User) {
 			if err != nil {
 				return nil, mcpSessionScreenOutput{}, err
 			}
+			if err := a.requireMCPTargetInScope(ctx, session.target); err != nil {
+				return nil, mcpSessionScreenOutput{}, err
+			}
 			return nil, mcpSessionScreenOutput{SessionID: session.id, Screen: session.currentScreen()}, nil
 		})
 }
@@ -366,6 +558,9 @@ func (a *App) newMCPServer(actorCtx mcpActor) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "linksphere", Version: a.cfg.version()}, &mcp.ServerOptions{
 		Instructions: instructions,
 	})
+	if actorCtx.ReadOnlyHint {
+		s.AddReceivingMiddleware(mcpReadOnlyHintMiddleware)
+	}
 
 	if mcpToolGroupAllowed(actorCtx.ToolGroups, "session") {
 		a.addMCPSessionTools(s, actor)
@@ -636,6 +831,9 @@ func (a *App) newMCPServer(actorCtx mcpActor) *mcp.Server {
 			if err != nil {
 				return nil, mcpOK{}, err
 			}
+			if err := a.requireMCPTargetInScope(ctx, target); err != nil {
+				return nil, mcpOK{}, err
+			}
 			if _, _, err := a.resolveOwner(ctx, target.OwnerType, target.OwnerID, userID); err != nil {
 				return nil, mcpOK{}, err
 			}
@@ -813,6 +1011,9 @@ func (a *App) newMCPServer(actorCtx mcpActor) *mcp.Server {
 			}
 			target, err := a.store.Repository().GetSSHTarget(ctx, in.TargetID)
 			if err != nil {
+				return nil, mcpOK{}, err
+			}
+			if err := a.requireMCPTargetInScope(ctx, target); err != nil {
 				return nil, mcpOK{}, err
 			}
 			if target.OwnerType != policy.OwnerType || target.OwnerID != policy.OwnerID {

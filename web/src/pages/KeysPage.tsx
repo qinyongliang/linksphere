@@ -15,6 +15,10 @@ export function KeysPage({ data }: { data: ConsoleData }) {
   const [mcpModal, setMCPModal] = useState(false);
   const [editingMCP, setEditingMCP] = useState<MCPToken | null>(null);
   const [mcpToolGroups, setMCPToolGroups] = useState<string[]>(["session"]);
+  const [mcpAllowedFolderIDs, setMCPAllowedFolderIDs] = useState<string[]>([]);
+  const [mcpAllowedTags, setMCPAllowedTags] = useState<string[]>([]);
+  const [mcpAllowedTargetIDs, setMCPAllowedTargetIDs] = useState<string[]>([]);
+  const [mcpReadOnlyHint, setMCPReadOnlyHint] = useState<boolean>(false);
   const [createdMCP, setCreatedMCP] = useState<MCPTokenCreateResponse | null>(null);
   const [deleteKeyID, setDeleteKeyID] = useState<string | null>(null);
   const [deleteTokenID, setDeleteTokenID] = useState<string | null>(null);
@@ -23,8 +27,18 @@ export function KeysPage({ data }: { data: ConsoleData }) {
   const remove = useMutation({ mutationFn: api.deleteKey, onSuccess: async () => queryClient.invalidateQueries({ queryKey: ["keys"] }) });
   const mcpTokens = useQuery({ queryKey: ["mcp-tokens"], queryFn: api.mcpTokens });
   const createMCP = useMutation({ mutationFn: api.createMCPToken, onSuccess: async (out) => { setCreatedMCP(out); await queryClient.invalidateQueries({ queryKey: ["mcp-tokens"] }); } });
-  const updateMCP = useMutation({ mutationFn: ({ id, tool_groups }: { id: string; tool_groups: string[] }) => api.updateMCPToken(id, { tool_groups }), onSuccess: async () => { setEditingMCP(null); await queryClient.invalidateQueries({ queryKey: ["mcp-tokens"] }); } });
+  const updateMCP = useMutation({
+    mutationFn: ({ id, ...body }: { id: string; tool_groups: string[]; allowed_folder_ids: string[]; allowed_tags: string[]; allowed_target_ids: string[]; read_only_hint: boolean }) =>
+      api.updateMCPToken(id, body),
+    onSuccess: async () => { setEditingMCP(null); await queryClient.invalidateQueries({ queryKey: ["mcp-tokens"] }); },
+  });
   const removeMCP = useMutation({ mutationFn: api.deleteMCPToken, onSuccess: async () => queryClient.invalidateQueries({ queryKey: ["mcp-tokens"] }) });
+  const allTags = Array.from(new Set(data.targets.flatMap((target) => target.tags || []).map((tag) => tag.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+  const sortedFolders = [...data.targetFolders].sort((a, b) => a.name.localeCompare(b.name));
+  const sortedTargets = [...data.targets].sort((a, b) => a.name.localeCompare(b.name));
+  const toggleListValue = (setter: React.Dispatch<React.SetStateAction<string[]>>, value: string) => {
+    setter((current) => (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]));
+  };
   const closeMCPModal = () => {
     setMCPModal(false);
     setCreatedMCP(null);
@@ -32,11 +46,19 @@ export function KeysPage({ data }: { data: ConsoleData }) {
   const openMCPModal = () => {
     setCreatedMCP(null);
     setMCPToolGroups(["session"]);
+    setMCPAllowedFolderIDs([]);
+    setMCPAllowedTags([]);
+    setMCPAllowedTargetIDs([]);
+    setMCPReadOnlyHint(false);
     setMCPModal(true);
   };
   const openEditMCP = (token: MCPToken) => {
     setEditingMCP(token);
     setMCPToolGroups(normalizeMCPToolGroups(token.tool_groups, availableMCPToolGroups));
+    setMCPAllowedFolderIDs(token.allowed_folder_ids || []);
+    setMCPAllowedTags(token.allowed_tags || []);
+    setMCPAllowedTargetIDs(token.allowed_target_ids || []);
+    setMCPReadOnlyHint(Boolean(token.read_only_hint));
   };
   const toggleMCPToolGroup = (group: string) => {
     setMCPToolGroups((current) => {
@@ -45,12 +67,77 @@ export function KeysPage({ data }: { data: ConsoleData }) {
     });
   };
   const submitMCP = (body: Record<string, string>) => {
-    createMCP.mutate({ name: body.name, tool_groups: normalizeMCPToolGroups(mcpToolGroups, availableMCPToolGroups) });
+    createMCP.mutate({
+      name: body.name,
+      tool_groups: normalizeMCPToolGroups(mcpToolGroups, availableMCPToolGroups),
+      allowed_folder_ids: mcpAllowedFolderIDs,
+      allowed_tags: mcpAllowedTags,
+      allowed_target_ids: mcpAllowedTargetIDs,
+      read_only_hint: mcpReadOnlyHint,
+    });
   };
   const submitMCPGroups = () => {
     if (!editingMCP) return;
-    updateMCP.mutate({ id: editingMCP.id, tool_groups: normalizeMCPToolGroups(mcpToolGroups, availableMCPToolGroups) });
+    updateMCP.mutate({
+      id: editingMCP.id,
+      tool_groups: normalizeMCPToolGroups(mcpToolGroups, availableMCPToolGroups),
+      allowed_folder_ids: mcpAllowedFolderIDs,
+      allowed_tags: mcpAllowedTags,
+      allowed_target_ids: mcpAllowedTargetIDs,
+      read_only_hint: mcpReadOnlyHint,
+    });
   };
+  const renderScopeFields = () => (
+    <>
+      <fieldset className="mcp-tool-groups">
+        <legend>{t("mcpScopeTitle")}</legend>
+        {sortedFolders.length > 0 && (
+          <div className="stack">
+            <strong>{t("mcpScopeFolders")}</strong>
+            <div className="mcp-group-list">
+              {sortedFolders.map((folder) => (
+                <label key={folder.id} className="checkbox-row">
+                  <input type="checkbox" checked={mcpAllowedFolderIDs.includes(folder.id)} onChange={() => toggleListValue(setMCPAllowedFolderIDs, folder.id)} />
+                  <span>{folder.name}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+        {allTags.length > 0 && (
+          <div className="stack">
+            <strong>{t("mcpScopeTags")}</strong>
+            <div className="mcp-group-list">
+              {allTags.map((tag) => (
+                <label key={tag} className="checkbox-row">
+                  <input type="checkbox" checked={mcpAllowedTags.includes(tag)} onChange={() => toggleListValue(setMCPAllowedTags, tag)} />
+                  <span>{tag}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+        {sortedTargets.length > 0 && (
+          <div className="stack">
+            <strong>{t("mcpScopeTargets")}</strong>
+            <div className="mcp-group-list">
+              {sortedTargets.map((target) => (
+                <label key={target.id} className="checkbox-row">
+                  <input type="checkbox" checked={mcpAllowedTargetIDs.includes(target.id)} onChange={() => toggleListValue(setMCPAllowedTargetIDs, target.id)} />
+                  <span>{target.name}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+      </fieldset>
+      <label className="checkbox-row">
+        <input type="checkbox" checked={mcpReadOnlyHint} onChange={(event) => setMCPReadOnlyHint(event.target.checked)} />
+        <span>{t("mcpReadOnlyHint")}</span>
+      </label>
+      <p className="muted">{t("mcpReadOnlyHintNote")}</p>
+    </>
+  );
   const tokens = mcpTokens.data?.tokens || [];
   return (
     <>
@@ -74,7 +161,13 @@ export function KeysPage({ data }: { data: ConsoleData }) {
         </div>
         {!mcpTokens.data ? <p>{t("loading")}</p> : tokens.length ? <SimpleTable headers={[t("commonName"), t("mcpToolGroups"), t("commonCreatedAt"), t("mcpLastUsedAt"), t("commonActions")]} rows={tokens.map((token) => [
           <strong>{token.name}</strong>,
-          <span className="mcp-group-list">{normalizeMCPToolGroups(token.tool_groups, availableMCPToolGroups).map((group) => <code key={group}>{toolGroupLabel(t, group)}</code>)}</span>,
+          <span className="mcp-group-list">
+            {normalizeMCPToolGroups(token.tool_groups, availableMCPToolGroups).map((group) => <code key={group}>{toolGroupLabel(t, group)}</code>)}
+            {((token.allowed_folder_ids?.length || 0) + (token.allowed_tags?.length || 0) + (token.allowed_target_ids?.length || 0)) > 0 && (
+              <code>{`${t("mcpScopeTargets")}: ${(token.allowed_folder_ids?.length || 0) + (token.allowed_tags?.length || 0) + (token.allowed_target_ids?.length || 0)}`}</code>
+            )}
+            {token.read_only_hint && <code>{t("mcpReadOnlyBadge")}</code>}
+          </span>,
           formatDate(token.created_at),
           token.last_used_at ? formatDate(token.last_used_at) : "-",
           <span className="row-actions">
@@ -106,6 +199,7 @@ export function KeysPage({ data }: { data: ConsoleData }) {
               </label>
             ))}
           </fieldset>
+          {renderScopeFields()}
           <ModalActions onCancel={closeMCPModal} submit={t("mcpTokenGenerate")} />
         </form>}
       </Modal>}
@@ -123,6 +217,7 @@ export function KeysPage({ data }: { data: ConsoleData }) {
               </label>
             ))}
           </fieldset>
+          {renderScopeFields()}
           <CommandBox label={t("mcpTokenValue")} value={editingMCP.token_value || ""} copyLabel={t("commonCopy")} />
           <CommandBox label={t("mcpJSON")} value={JSON.stringify(mcpClientJSON(editingMCP.token_value || ""), null, 2)} copyLabel={t("commonCopy")} />
           <ModalActions onCancel={() => setEditingMCP(null)} submit={t("commonSave")} />
@@ -150,13 +245,11 @@ function normalizeMCPToolGroups(groups: string[] | undefined, availableGroups: s
 
 function mcpClientJSON(token: string) {
   const baseURL = typeof window === "undefined" ? "" : window.location.origin;
+  const endpoint = token ? `${baseURL}/mcp?token=${encodeURIComponent(token)}` : `${baseURL}/mcp`;
   return {
     mcpServers: {
       "linksphere": {
-        url: `${baseURL}/mcp`,
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+        url: endpoint,
       },
     },
   };

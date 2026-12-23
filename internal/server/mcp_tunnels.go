@@ -97,6 +97,15 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 			if err != nil {
 				return nil, out, err
 			}
+			if mcpTargetScopeFromContext(ctx).restricted() {
+				filtered := make([]apiTunnel, 0, len(out.Tunnels))
+				for _, item := range out.Tunnels {
+					if a.requireMCPTunnelInScope(ctx, item.TunnelConfig) == nil {
+						filtered = append(filtered, item)
+					}
+				}
+				out.Tunnels = filtered
+			}
 			return nil, out, nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "tunnel_get", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, Description: "Get a tunnel configuration, creator, live connection counts, cumulative traffic, relay/direct state and actual ICE network interface/path diagnostics."},
@@ -109,6 +118,9 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 			if err != nil {
 				return nil, mcpTunnelOutput{}, err
 			}
+			if err := a.requireMCPTunnelInScope(ctx, t.TunnelConfig); err != nil {
+				return nil, mcpTunnelOutput{}, err
+			}
 			return nil, mcpTunnelOutput{a.tunnelView(t)}, nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "tunnel_create", Description: "Create a persistent port or HTTP forward, initially stopped. HTTP uses named server/host and location blocks with per-location exits, schemes and headers; a server-side entry is allowed, while server-side exits require a system administrator. Port uses destination_host/port and transports tcp/udp/both (default tcp). Protocol must be port or http. UDP requires bastion or Agent endpoints; SSH is TCP-only. Flow: client -> entry machine listening address -> exit machine -> destination. Entry/exit accept Agent or ordinary SSH machine IDs and SSH jump chains. Call tunnel_enable separately to start. Creator is always the authenticated user."},
@@ -118,6 +130,9 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 				return nil, mcpTunnelOutput{}, err
 			}
 			t := store.Tunnel{OrganizationID: in.OrganizationID, CreatedBy: actor.ID, TunnelConfig: store.TunnelConfig{Protocol: in.Protocol, Transports: in.Transports, HTTP: in.HTTP, Name: in.Name, EntryTargetID: in.EntryTargetID, ListenHost: in.ListenHost, ListenPort: in.ListenPort, ExitTargetID: in.ExitTargetID, DestinationHost: in.DestinationHost, DestinationPort: in.DestinationPort, DurationSeconds: in.DurationSeconds, PortRules: in.PortRules}}
+			if err := a.requireMCPTunnelInScope(ctx, t.TunnelConfig); err != nil {
+				return nil, mcpTunnelOutput{}, err
+			}
 			saved, err := a.saveManagedTunnel(ctx, actor, t)
 			return nil, mcpTunnelOutput{saved}, err
 		})
@@ -129,6 +144,9 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 			}
 			t, err := a.managedTunnel(ctx, actor, in.TunnelID)
 			if err != nil {
+				return nil, mcpTunnelOutput{}, err
+			}
+			if err := a.requireMCPTunnelInScope(ctx, t.TunnelConfig); err != nil {
 				return nil, mcpTunnelOutput{}, err
 			}
 			if in.Protocol != nil {
@@ -176,6 +194,9 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 			if t.Protocol == "http" && (in.ListenHost != nil || in.ListenPort != nil) {
 				return nil, mcpTunnelOutput{}, errors.New("configure HTTP bindings through http.listeners")
 			}
+			if err := a.requireMCPTunnelInScope(ctx, t.TunnelConfig); err != nil {
+				return nil, mcpTunnelOutput{}, err
+			}
 			saved, err := a.saveManagedTunnel(ctx, actor, t)
 			return nil, mcpTunnelOutput{saved}, err
 		})
@@ -200,6 +221,9 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 					if err != nil {
 						return nil, mcpTunnelOutput{}, err
 					}
+					if err := a.requireMCPTunnelInScope(ctx, temporary.config.TunnelConfig); err != nil {
+						return nil, mcpTunnelOutput{}, err
+					}
 					view := a.tunnelView(temporary.config)
 					temporary.stop()
 					view.Enabled = false
@@ -208,6 +232,9 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 				}
 				t, err := a.managedTunnel(ctx, actor, in.TunnelID)
 				if err != nil {
+					return nil, mcpTunnelOutput{}, err
+				}
+				if err := a.requireMCPTunnelInScope(ctx, t.TunnelConfig); err != nil {
 					return nil, mcpTunnelOutput{}, err
 				}
 				saved, err := a.setManagedTunnelEnabled(ctx, actor, t, operation.enabled)
@@ -222,6 +249,9 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 			}
 			target, err := a.targetForUser(ctx, in.TargetID, actor)
 			if err != nil {
+				return nil, apiTargetNetInfo{}, err
+			}
+			if err := a.requireMCPTargetInScope(ctx, target); err != nil {
 				return nil, apiTargetNetInfo{}, err
 			}
 			access, err := a.targetAccessForUser(ctx, target, actor)
@@ -244,6 +274,9 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 			if err != nil {
 				return nil, mcpOK{}, err
 			}
+			if err := a.requireMCPTunnelInScope(ctx, t.TunnelConfig); err != nil {
+				return nil, mcpOK{}, err
+			}
 			if err := a.store.Repository().DeleteTunnel(ctx, t.ID); err != nil {
 				return nil, mcpOK{}, err
 			}
@@ -258,6 +291,9 @@ func (a *App) addMCPTunnelTools(s *mcp.Server, initialActor store.User) {
 			}
 			t, err := a.lookupTunnel(ctx, actor, in.TunnelID)
 			if err != nil {
+				return nil, mcpTunnelTrafficOutput{}, err
+			}
+			if err := a.requireMCPTunnelInScope(ctx, t.TunnelConfig); err != nil {
 				return nil, mcpTunnelTrafficOutput{}, err
 			}
 			now := time.Now().Unix()

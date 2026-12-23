@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -379,18 +380,22 @@ func (r *Repository) CreateMCPToken(ctx context.Context, params CreateMCPTokenPa
 		return MCPToken{}, errors.New("token hash is required")
 	}
 	token := MCPToken{
-		ID:         uuid.NewString(),
-		UserID:     params.UserID,
-		Name:       name,
-		TokenHash:  append([]byte(nil), params.TokenHash...),
-		TokenValue: strings.TrimSpace(params.TokenValue),
-		ToolGroups: normalizeMCPToolGroups(params.ToolGroups),
-		CreatedAt:  time.Now().UTC(),
+		ID:               uuid.NewString(),
+		UserID:           params.UserID,
+		Name:             name,
+		TokenHash:        append([]byte(nil), params.TokenHash...),
+		TokenValue:       strings.TrimSpace(params.TokenValue),
+		ToolGroups:       normalizeMCPToolGroups(params.ToolGroups),
+		AllowedTargetIDs: normalizeStringList(params.AllowedTargetIDs),
+		AllowedFolderIDs: normalizeStringList(params.AllowedFolderIDs),
+		AllowedTags:      normalizeStringList(params.AllowedTags),
+		ReadOnlyHint:     params.ReadOnlyHint,
+		CreatedAt:        time.Now().UTC(),
 	}
 	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO mcp_tokens (id, user_id, name, token_hash, token_value, tool_groups, last_used_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, token.ID, token.UserID, token.Name, token.TokenHash, token.TokenValue, encodeMCPToolGroups(token.ToolGroups), nullableTime(token.LastUsedAt), formatTime(token.CreatedAt))
+		INSERT INTO mcp_tokens (id, user_id, name, token_hash, token_value, tool_groups, allowed_target_ids, allowed_folder_ids, allowed_tags, read_only_hint, last_used_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, token.ID, token.UserID, token.Name, token.TokenHash, token.TokenValue, encodeMCPToolGroups(token.ToolGroups), encodeStringList(token.AllowedTargetIDs), encodeStringList(token.AllowedFolderIDs), encodeStringList(token.AllowedTags), boolInt(token.ReadOnlyHint), nullableTime(token.LastUsedAt), formatTime(token.CreatedAt))
 	if err != nil {
 		return MCPToken{}, err
 	}
@@ -399,7 +404,7 @@ func (r *Repository) CreateMCPToken(ctx context.Context, params CreateMCPTokenPa
 
 func (r *Repository) ListMCPTokensForUser(ctx context.Context, userID string) ([]MCPToken, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, user_id, name, token_hash, token_value, tool_groups, last_used_at, created_at
+		SELECT id, user_id, name, token_hash, token_value, tool_groups, allowed_target_ids, allowed_folder_ids, allowed_tags, read_only_hint, last_used_at, created_at
 		FROM mcp_tokens
 		WHERE user_id = ?
 		ORDER BY created_at DESC
@@ -421,7 +426,7 @@ func (r *Repository) ListMCPTokensForUser(ctx context.Context, userID string) ([
 
 func (r *Repository) GetMCPTokenByHash(ctx context.Context, tokenHash []byte) (MCPToken, error) {
 	token, err := scanMCPTokenRows(r.db.QueryRowContext(ctx, `
-		SELECT id, user_id, name, token_hash, token_value, tool_groups, last_used_at, created_at
+		SELECT id, user_id, name, token_hash, token_value, tool_groups, allowed_target_ids, allowed_folder_ids, allowed_tags, read_only_hint, last_used_at, created_at
 		FROM mcp_tokens
 		WHERE token_hash = ?
 	`, tokenHash))
@@ -440,9 +445,14 @@ func (r *Repository) TouchMCPToken(ctx context.Context, tokenID string, usedAt t
 
 func (r *Repository) UpdateMCPToken(ctx context.Context, params UpdateMCPTokenParams) (MCPToken, error) {
 	groups := normalizeMCPToolGroups(params.ToolGroups)
+	targetIDs := normalizeStringList(params.AllowedTargetIDs)
+	folderIDs := normalizeStringList(params.AllowedFolderIDs)
+	tags := normalizeStringList(params.AllowedTags)
 	res, err := r.db.ExecContext(ctx, `
-		UPDATE mcp_tokens SET tool_groups = ? WHERE user_id = ? AND id = ?
-	`, encodeMCPToolGroups(groups), strings.TrimSpace(params.UserID), strings.TrimSpace(params.TokenID))
+		UPDATE mcp_tokens
+		SET tool_groups = ?, allowed_target_ids = ?, allowed_folder_ids = ?, allowed_tags = ?, read_only_hint = ?
+		WHERE user_id = ? AND id = ?
+	`, encodeMCPToolGroups(groups), encodeStringList(targetIDs), encodeStringList(folderIDs), encodeStringList(tags), boolInt(params.ReadOnlyHint), strings.TrimSpace(params.UserID), strings.TrimSpace(params.TokenID))
 	if err != nil {
 		return MCPToken{}, err
 	}
@@ -450,7 +460,7 @@ func (r *Repository) UpdateMCPToken(ctx context.Context, params UpdateMCPTokenPa
 		return MCPToken{}, err
 	}
 	token, err := scanMCPTokenRows(r.db.QueryRowContext(ctx, `
-		SELECT id, user_id, name, token_hash, token_value, tool_groups, last_used_at, created_at
+		SELECT id, user_id, name, token_hash, token_value, tool_groups, allowed_target_ids, allowed_folder_ids, allowed_tags, read_only_hint, last_used_at, created_at
 		FROM mcp_tokens
 		WHERE user_id = ? AND id = ?
 	`, strings.TrimSpace(params.UserID), strings.TrimSpace(params.TokenID)))
@@ -3159,12 +3169,18 @@ func scanMCPTokenRows(row targetScanner) (MCPToken, error) {
 	var token MCPToken
 	var lastUsed sql.NullString
 	var toolGroups string
+	var allowedTargetIDs, allowedFolderIDs, allowedTags string
+	var readOnlyHint int
 	var created string
-	err := row.Scan(&token.ID, &token.UserID, &token.Name, &token.TokenHash, &token.TokenValue, &toolGroups, &lastUsed, &created)
+	err := row.Scan(&token.ID, &token.UserID, &token.Name, &token.TokenHash, &token.TokenValue, &toolGroups, &allowedTargetIDs, &allowedFolderIDs, &allowedTags, &readOnlyHint, &lastUsed, &created)
 	if err != nil {
 		return MCPToken{}, err
 	}
 	token.ToolGroups = decodeMCPToolGroups(toolGroups)
+	token.AllowedTargetIDs = decodeStringList(allowedTargetIDs)
+	token.AllowedFolderIDs = decodeStringList(allowedFolderIDs)
+	token.AllowedTags = decodeStringList(allowedTags)
+	token.ReadOnlyHint = readOnlyHint == 1
 	if lastUsed.Valid {
 		v := parseTime(lastUsed.String)
 		token.LastUsedAt = &v
@@ -3226,6 +3242,44 @@ func encodeMCPToolGroups(groups []string) string {
 
 func decodeMCPToolGroups(raw string) []string {
 	return normalizeMCPToolGroups(strings.Split(raw, ","))
+}
+
+func normalizeStringList(items []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
+}
+
+func encodeStringList(items []string) string {
+	normalized := normalizeStringList(items)
+	if len(normalized) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func decodeStringList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var items []string
+	if err := json.Unmarshal([]byte(raw), &items); err == nil {
+		return normalizeStringList(items)
+	}
+	return normalizeStringList(strings.Split(raw, ","))
 }
 
 func (r *Repository) scanTarget(row *sql.Row) (SSHTarget, error) {

@@ -59,6 +59,9 @@ func (a *App) addMCPSessionLifecycleTools(s *mcp.Server, actor store.User) {
 			if err != nil {
 				return nil, mcpOK{}, err
 			}
+			if err := a.requireMCPTargetInScope(ctx, session.target); err != nil {
+				return nil, mcpOK{}, err
+			}
 			session.close("MCP client closed")
 			a.terminalSessions.remove(session.id)
 			return nil, mcpOK{OK: true}, nil
@@ -72,6 +75,9 @@ func (a *App) createMCPSession(ctx context.Context, actor store.User, targetID s
 	defer a.backgroundWG.Done()
 	target, err := a.targetForUser(ctx, targetID, actor)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.requireMCPTargetInScope(ctx, target); err != nil {
 		return nil, err
 	}
 	sourceIP, _ := ctx.Value(mcpSessionSourceIPKey{}).(string)
@@ -205,8 +211,11 @@ func (a *App) mcpSessionForUser(ctx context.Context, actor store.User, sessionID
 	if err != nil || user.DisabledAt != nil || user.DeletedAt != nil {
 		return nil, errors.New("session account is unavailable")
 	}
-	_, err = a.targetForUser(ctx, session.target.ID, user)
+	target, err := a.targetForUser(ctx, session.target.ID, user)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.requireMCPTargetInScope(ctx, target); err != nil {
 		return nil, err
 	}
 	return session, nil

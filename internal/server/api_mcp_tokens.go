@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -9,12 +10,16 @@ import (
 )
 
 type apiMCPToken struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	TokenValue string   `json:"token_value,omitempty"`
-	ToolGroups []string `json:"tool_groups"`
-	CreatedAt  string   `json:"created_at"`
-	LastUsedAt string   `json:"last_used_at,omitempty"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	TokenValue       string   `json:"token_value,omitempty"`
+	ToolGroups       []string `json:"tool_groups"`
+	AllowedTargetIDs []string `json:"allowed_target_ids,omitempty"`
+	AllowedFolderIDs []string `json:"allowed_folder_ids,omitempty"`
+	AllowedTags      []string `json:"allowed_tags,omitempty"`
+	ReadOnlyHint     bool     `json:"read_only_hint"`
+	CreatedAt        string   `json:"created_at"`
+	LastUsedAt       string   `json:"last_used_at,omitempty"`
 }
 
 type apiMCPTokensResponse struct {
@@ -42,8 +47,12 @@ func (a *App) handleListMCPTokens(w http.ResponseWriter, r *http.Request, user s
 
 func (a *App) handleCreateMCPToken(w http.ResponseWriter, r *http.Request, user store.User) {
 	var req struct {
-		Name       string   `json:"name"`
-		ToolGroups []string `json:"tool_groups"`
+		Name             string   `json:"name"`
+		ToolGroups       []string `json:"tool_groups"`
+		AllowedTargetIDs []string `json:"allowed_target_ids"`
+		AllowedFolderIDs []string `json:"allowed_folder_ids"`
+		AllowedTags      []string `json:"allowed_tags"`
+		ReadOnlyHint     bool     `json:"read_only_hint"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
@@ -60,11 +69,15 @@ func (a *App) handleCreateMCPToken(w http.ResponseWriter, r *http.Request, user 
 		return
 	}
 	token, err := a.store.Repository().CreateMCPToken(r.Context(), store.CreateMCPTokenParams{
-		UserID:     user.ID,
-		Name:       name,
-		TokenHash:  hash,
-		TokenValue: value,
-		ToolGroups: req.ToolGroups,
+		UserID:           user.ID,
+		Name:             name,
+		TokenHash:        hash,
+		TokenValue:       value,
+		ToolGroups:       req.ToolGroups,
+		AllowedTargetIDs: req.AllowedTargetIDs,
+		AllowedFolderIDs: req.AllowedFolderIDs,
+		AllowedTags:      req.AllowedTags,
+		ReadOnlyHint:     req.ReadOnlyHint,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -87,16 +100,24 @@ func (a *App) handleDeleteMCPToken(w http.ResponseWriter, r *http.Request, user 
 
 func (a *App) handleUpdateMCPToken(w http.ResponseWriter, r *http.Request, user store.User) {
 	var req struct {
-		ToolGroups []string `json:"tool_groups"`
+		ToolGroups       []string `json:"tool_groups"`
+		AllowedTargetIDs []string `json:"allowed_target_ids"`
+		AllowedFolderIDs []string `json:"allowed_folder_ids"`
+		AllowedTags      []string `json:"allowed_tags"`
+		ReadOnlyHint     bool     `json:"read_only_hint"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
 	token, err := a.store.Repository().UpdateMCPToken(r.Context(), store.UpdateMCPTokenParams{
-		UserID:     user.ID,
-		TokenID:    r.PathValue("id"),
-		ToolGroups: req.ToolGroups,
+		UserID:           user.ID,
+		TokenID:          r.PathValue("id"),
+		ToolGroups:       req.ToolGroups,
+		AllowedTargetIDs: req.AllowedTargetIDs,
+		AllowedFolderIDs: req.AllowedFolderIDs,
+		AllowedTags:      req.AllowedTags,
+		ReadOnlyHint:     req.ReadOnlyHint,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -109,11 +130,15 @@ func (a *App) handleUpdateMCPToken(w http.ResponseWriter, r *http.Request, user 
 
 func apiMCPTokenFromStore(token store.MCPToken) apiMCPToken {
 	out := apiMCPToken{
-		ID:         token.ID,
-		Name:       token.Name,
-		TokenValue: token.TokenValue,
-		ToolGroups: append([]string(nil), token.ToolGroups...),
-		CreatedAt:  token.CreatedAt.Format(time.RFC3339),
+		ID:               token.ID,
+		Name:             token.Name,
+		TokenValue:       token.TokenValue,
+		ToolGroups:       append([]string(nil), token.ToolGroups...),
+		AllowedTargetIDs: append([]string(nil), token.AllowedTargetIDs...),
+		AllowedFolderIDs: append([]string(nil), token.AllowedFolderIDs...),
+		AllowedTags:      append([]string(nil), token.AllowedTags...),
+		ReadOnlyHint:     token.ReadOnlyHint,
+		CreatedAt:        token.CreatedAt.Format(time.RFC3339),
 	}
 	if token.LastUsedAt != nil {
 		out.LastUsedAt = token.LastUsedAt.Format(time.RFC3339)
@@ -131,13 +156,14 @@ func randomMCPToken() (string, []byte, error) {
 }
 
 func mcpClientJSON(baseURL, token string) map[string]any {
+	endpoint := strings.TrimRight(baseURL, "/") + "/mcp"
+	if strings.TrimSpace(token) != "" {
+		endpoint += "?token=" + url.QueryEscape(strings.TrimSpace(token))
+	}
 	return map[string]any{
 		"mcpServers": map[string]any{
 			"linksphere": map[string]any{
-				"url": strings.TrimRight(baseURL, "/") + "/mcp",
-				"headers": map[string]string{
-					"Authorization": "Bearer " + token,
-				},
+				"url": endpoint,
 			},
 		},
 	}
