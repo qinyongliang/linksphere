@@ -42,6 +42,7 @@ public static class DesktopHelper {
  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int cmd);
  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+ [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h,bool fAltTab);
  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint cmd);
  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach,uint idAttachTo,bool fAttach);
  [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr h);
@@ -134,6 +135,10 @@ public static class DesktopHelper {
   SetForegroundWindow(h);
   Thread.Sleep(80);
   if(!IsSameWindowOrOwned(GetForegroundWindow(),h)){
+   SwitchToThisWindow(h,true);
+   Thread.Sleep(80);
+  }
+  if(!IsSameWindowOrOwned(GetForegroundWindow(),h)){
    IntPtr fg=GetForegroundWindow();
    uint dummy;
    uint fgTid=fg!=IntPtr.Zero?GetWindowThreadProcessId(fg,out dummy):0;
@@ -150,6 +155,12 @@ public static class DesktopHelper {
     if(aTarget)AttachThreadInput(curTid,targetTid,false);
     if(aFg)AttachThreadInput(curTid,fgTid,false);
    }
+   Thread.Sleep(80);
+  }
+  if(!IsSameWindowOrOwned(GetForegroundWindow(),h)){
+   try{Send(Key(0x12),Key(0x12,2));}catch{}
+   BringWindowToTop(h);
+   SetForegroundWindow(h);
    Thread.Sleep(80);
   }
   if(!IsSameWindowOrOwned(GetForegroundWindow(),h)){try{AutomationElement.FromHandle(h).SetFocus();}catch{}Thread.Sleep(80);}
@@ -170,8 +181,21 @@ public static class DesktopHelper {
    var item=queue.Dequeue();
    var e=item.Element;
    try{
-    var c=e.Current;if(c.IsOffscreen||c.IsPassword)continue;
-    var b=c.BoundingRectangle;int index=refs.Count;refs.Add(e);
+    var c=e.Current;if(c.IsPassword)continue;
+    var b=c.BoundingRectangle;
+    bool inWindow=!b.IsEmpty&&b.Right>origin.Left&&b.Left<origin.Right&&b.Bottom>origin.Top&&b.Top<origin.Bottom;
+    if(c.IsOffscreen&&!inWindow){
+     if(item.Depth<maxDepth&&item.Depth<=6&&(c.ControlType==ControlType.Window||c.ControlType==ControlType.Pane||c.ControlType==ControlType.Document||c.ControlType==ControlType.Group||c.ControlType==ControlType.Custom)){
+      var offChild=TreeWalker.ControlViewWalker.GetFirstChild(e);
+      while(offChild!=null){
+       if(DateTime.UtcNow>=deadline){truncated=true;return;}
+       queue.Enqueue(new WalkItem{Element=offChild,Parent=item.Parent,Depth=item.Depth+1});
+       offChild=TreeWalker.ControlViewWalker.GetNextSibling(offChild);
+      }
+     }
+     continue;
+    }
+    int index=refs.Count;refs.Add(e);
     string value="";object vp;
     if(e.TryGetCurrentPattern(ValuePattern.Pattern,out vp)){value=((ValuePattern)vp).Current.Value;if(value.Length>4096)value=value.Substring(0,4096);}
     if(value==""&&e.TryGetCurrentPattern(TextPattern.Pattern,out vp))value=((TextPattern)vp).DocumentRange.GetText(4096);
