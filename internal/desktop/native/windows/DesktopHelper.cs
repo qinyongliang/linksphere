@@ -40,6 +40,12 @@ public static class DesktopHelper {
  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int cmd);
+ [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+ [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+ [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint cmd);
+ [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach,uint idAttachTo,bool fAttach);
+ [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr h);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder text,int max);
  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
  [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
  [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT point);
@@ -78,11 +84,35 @@ public static class DesktopHelper {
  }
  // Fail closed before visible-screen fallback. Independently testable without a GUI.
  static void RequireScreenFallback(bool background){if(background)throw new BackgroundError("PrintWindow failed; visible-screen fallback is forbidden");}
- static object Window(IntPtr h){uint pid;GetWindowThreadProcessId(h,out pid);var t=new StringBuilder(513);GetWindowText(h,t,513);return new {id=h.ToInt64().ToString(),app=pid.ToString(),title=t.ToString()};}
+ static object Window(IntPtr h){uint pid;GetWindowThreadProcessId(h,out pid);var t=new StringBuilder(513);GetWindowText(h,t,513);string title=t.ToString();if(title.Length==0){try{var ae=AutomationElement.FromHandle(h);if(ae!=null&&!string.IsNullOrEmpty(ae.Current.Name))title=ae.Current.Name;}catch{}}if(title.Length==0){var cls=new StringBuilder(129);GetClassName(h,cls,129);title=cls.ToString();}return new {id=h.ToInt64().ToString(),app=pid.ToString(),title=title};}
+ static bool IsSameWindowOrOwned(IntPtr candidate,IntPtr owner){
+  if(candidate==IntPtr.Zero||owner==IntPtr.Zero)return false;
+  if(candidate==owner)return true;
+  IntPtr root=GetAncestor(candidate,2);
+  if(root==owner)return true;
+  IntPtr cur=root!=IntPtr.Zero?root:candidate;
+  for(int i=0;i<8&&cur!=IntPtr.Zero;i++){
+   IntPtr ow=GetWindow(cur,4);
+   if(ow==owner)return true;
+   cur=ow;
+  }
+  return false;
+ }
+ static List<IntPtr> OwnedPopups(IntPtr owner){
+  var popups=new List<IntPtr>();
+  EnumWindows(delegate(IntPtr h,IntPtr p){
+   if(h!=owner&&IsWindowVisible(h)&&IsSameWindowOrOwned(h,owner)){
+    RECT r;
+    if(GetWindowRect(h,out r)&&r.Right-r.Left>10&&r.Bottom-r.Top>10)popups.Add(h);
+   }
+   return popups.Count<16;
+  },IntPtr.Zero);
+  return popups;
+ }
  static IntPtr Target(Dictionary<string,object> p){var w=Map(p.ContainsKey("window")?p["window"]:null);long id;if(!long.TryParse(S(w,"id"),out id))throw new Exception("invalid window id");var h=new IntPtr(id);uint pid;GetWindowThreadProcessId(h,out pid);if(!IsWindow(h)||pid.ToString()!=S(w,"app"))throw new Exception("window no longer exists; enumerate again");return h;}
  static object Bounds(RECT r){return new {x=(double)r.Left,y=(double)r.Top,width=(double)(r.Right-r.Left),height=(double)(r.Bottom-r.Top)};}
  static RECT Rect(IntPtr h){RECT r;if(!GetWindowRect(h,out r)||r.Right<=r.Left||r.Bottom<=r.Top)throw new Exception("window has no visible bounds");return r;}
- static object ListWindows(){var list=new List<object>();EnumWindows(delegate(IntPtr h,IntPtr p){if(IsWindowVisible(h)){var t=new StringBuilder(513);GetWindowText(h,t,513);if(t.Length>0)list.Add(Window(h));}return list.Count<512;},IntPtr.Zero);return list;}
+ static object ListWindows(){var list=new List<object>();EnumWindows(delegate(IntPtr h,IntPtr p){if(IsWindowVisible(h)){var t=new StringBuilder(513);GetWindowText(h,t,513);bool keep=t.Length>0;if(!keep&&GetWindow(h,4)!=IntPtr.Zero){RECT r;keep=GetWindowRect(h,out r)&&r.Right-r.Left>10&&r.Bottom-r.Top>10;}if(keep)list.Add(Window(h));}return list.Count<512;},IntPtr.Zero);return list;}
  static List<object> Displays(){var displays=new List<object>();EnumDisplayMonitors(IntPtr.Zero,IntPtr.Zero,delegate(IntPtr h,IntPtr dc,ref RECT rect,IntPtr data){var info=new MONITORINFO{cbSize=(uint)Marshal.SizeOf(typeof(MONITORINFO))};if(GetMonitorInfo(h,ref info))displays.Add(new {id=h.ToInt64().ToString(),bounds=Bounds(info.monitor),primary=(info.flags&1)!=0});return displays.Count<32;},IntPtr.Zero);return displays;}
  static RECT DisplayRect(string id){RECT result=new RECT();bool found=false;EnumDisplayMonitors(IntPtr.Zero,IntPtr.Zero,delegate(IntPtr h,IntPtr dc,ref RECT rect,IntPtr data){var info=new MONITORINFO{cbSize=(uint)Marshal.SizeOf(typeof(MONITORINFO))};if(GetMonitorInfo(h,ref info)&&((id==""&&(info.flags&1)!=0)||id==h.ToInt64().ToString())){result=info.monitor;found=true;return false;}return true;},IntPtr.Zero);if(!found)throw new Exception("display not found; enumerate again");return result;}
  static object ListApps(){var groups=new Dictionary<string,List<object>>();foreach(var w in (List<object>)ListWindows()){var m=Map(json.DeserializeObject(json.Serialize(w)));string app=S(m,"app");if(!groups.ContainsKey(app))groups[app]=new List<object>();groups[app].Add(w);}return groups.Select(x=>new {id=x.Key,windows=x.Value}).ToArray();}
@@ -96,24 +126,69 @@ public static class DesktopHelper {
  static object Status(){uint session;bool loggedIn=ProcessIdToSessionId((uint)Process.GetCurrentProcess().Id,out session)&&session!=0;bool interactive=loggedIn&&ReceivesInput(GetThreadDesktop(GetCurrentThreadId()));return new {platform="windows",interactive=interactive,interactive_message=interactive?"":InputDesktopMessage,permissions=new {screen_capture=interactive,accessibility=loggedIn},capture_backend="PrintWindow; visible-screen fallback",protocol_version=2,background_supported=true,supported_modes=new[]{"default","auto","background"},background_capture_backend="PrintWindow (no screen fallback)"};}
  static void Clear(){snapshot="";refs.Clear();observed=IntPtr.Zero;}
  static IntPtr ValidateSnapshot(Dictionary<string,object> p){var h=Target(p);uint pid;GetWindowThreadProcessId(h,out pid);if(snapshot==""||snapshot!=S(p,"snapshot_id")||h!=observed||observedApp!=pid.ToString()||(DateTime.UtcNow-observedAt).TotalSeconds>60)throw new Exception("stale snapshot; observe this window again");var r=Rect(h);if(r.Right-r.Left!=observedRect.Right-observedRect.Left||r.Bottom-r.Top!=observedRect.Bottom-observedRect.Top)throw new Exception("window resized; observe again");return h;}
- static void Activate(IntPtr h){RequireInputDesktop();if(GetForegroundWindow()==h)return;ShowWindow(h,9);SetForegroundWindow(h);Thread.Sleep(100);if(GetForegroundWindow()!=h){try{AutomationElement.FromHandle(h).SetFocus();}catch{}Thread.Sleep(100);}if(GetForegroundWindow()!=h)throw new Exception("cannot activate target window; click a visible target element first or activate it locally");}
+ static void Activate(IntPtr h){
+  RequireInputDesktop();
+  if(IsSameWindowOrOwned(GetForegroundWindow(),h))return;
+  if(IsIconic(h))ShowWindow(h,9);
+  BringWindowToTop(h);
+  SetForegroundWindow(h);
+  Thread.Sleep(80);
+  if(!IsSameWindowOrOwned(GetForegroundWindow(),h)){
+   IntPtr fg=GetForegroundWindow();
+   uint dummy;
+   uint fgTid=fg!=IntPtr.Zero?GetWindowThreadProcessId(fg,out dummy):0;
+   uint targetTid=GetWindowThreadProcessId(h,out dummy);
+   uint curTid=GetCurrentThreadId();
+   bool aFg=false,aTarget=false;
+   try{
+    if(fgTid!=0&&fgTid!=curTid)aFg=AttachThreadInput(curTid,fgTid,true);
+    if(targetTid!=0&&targetTid!=curTid&&targetTid!=fgTid)aTarget=AttachThreadInput(curTid,targetTid,true);
+    BringWindowToTop(h);
+    SetForegroundWindow(h);
+    SetFocus(h);
+   }finally{
+    if(aTarget)AttachThreadInput(curTid,targetTid,false);
+    if(aFg)AttachThreadInput(curTid,fgTid,false);
+   }
+   Thread.Sleep(80);
+  }
+  if(!IsSameWindowOrOwned(GetForegroundWindow(),h)){try{AutomationElement.FromHandle(h).SetFocus();}catch{}Thread.Sleep(80);}
+  if(!IsSameWindowOrOwned(GetForegroundWindow(),h))throw new Exception("cannot activate target window; click a visible target element first or activate it locally");
+ }
  static AutomationElement Element(Dictionary<string,object> p){int i=(int)N(p,"element_index",-1);if(i<0||i>=refs.Count)throw new Exception("element_index is not in the latest observation");return refs[i];}
  static string Limit(string value,int max){return value==null?"":value.Length>max?value.Substring(0,max):value;}
  static List<string> Actions(AutomationElement e){var result=new List<string>();object pattern;if(e.TryGetCurrentPattern(InvokePattern.Pattern,out pattern))result.Add("invoke");if(e.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)&&!((ValuePattern)pattern).Current.IsReadOnly)result.Add("set_value");if(e.TryGetCurrentPattern(RangeValuePattern.Pattern,out pattern)&&!((RangeValuePattern)pattern).Current.IsReadOnly)result.Add("set_value");if(e.TryGetCurrentPattern(TogglePattern.Pattern,out pattern))result.Add("toggle");if(e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out pattern)){result.Add("expand");result.Add("collapse");}if(e.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern))result.Add("select");if(e.TryGetCurrentPattern(ScrollPattern.Pattern,out pattern))result.Add("scroll");if(e.Current.IsKeyboardFocusable)result.Add("focus");return result;}
- static void Walk(AutomationElement e,int parent,int depth,int maxDepth,int max,List<object> tree,RECT origin,ref bool truncated){
-  if(e==null)return;if(tree.Count>=max){truncated=true;return;}
-  try{var c=e.Current;if(c.IsOffscreen||c.IsPassword)return;var b=c.BoundingRectangle;int index=refs.Count;refs.Add(e);string value="";object vp;if(e.TryGetCurrentPattern(ValuePattern.Pattern,out vp)){value=((ValuePattern)vp).Current.Value;if(value.Length>4096)value=value.Substring(0,4096);}
-   if(value==""&&e.TryGetCurrentPattern(TextPattern.Pattern,out vp))value=((TextPattern)vp).DocumentRange.GetText(4096);
-   object selected=null,expanded=null;string toggle="";double? minimum=null,maximum=null,verticalPercent=null,horizontalPercent=null;object verticalScrollable=null,horizontalScrollable=null;
-   if(e.TryGetCurrentPattern(SelectionItemPattern.Pattern,out vp))selected=((SelectionItemPattern)vp).Current.IsSelected;
-   if(e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out vp))expanded=((ExpandCollapsePattern)vp).Current.ExpandCollapseState==ExpandCollapseState.Expanded;
-   if(e.TryGetCurrentPattern(TogglePattern.Pattern,out vp))toggle=((TogglePattern)vp).Current.ToggleState.ToString().ToLowerInvariant();
-   if(e.TryGetCurrentPattern(RangeValuePattern.Pattern,out vp)){var range=((RangeValuePattern)vp).Current;value=range.Value.ToString(CultureInfo.InvariantCulture);minimum=range.Minimum;maximum=range.Maximum;}
-   if(e.TryGetCurrentPattern(ScrollPattern.Pattern,out vp)){var scrolling=((ScrollPattern)vp).Current;verticalScrollable=scrolling.VerticallyScrollable;horizontalScrollable=scrolling.HorizontallyScrollable;verticalPercent=scrolling.VerticalScrollPercent;horizontalPercent=scrolling.HorizontalScrollPercent;}
-   tree.Add(new {index=index,parent=parent,role=c.ControlType.ProgrammaticName,name=Limit(c.Name,4096),value=Limit(value,4096),automation_id=Limit(c.AutomationId,512),help=Limit(c.HelpText,1024),focused=c.HasKeyboardFocus,selected=selected,expanded=expanded,toggle_state=toggle,minimum=minimum,maximum=maximum,vertical_scrollable=verticalScrollable,horizontal_scrollable=horizontalScrollable,vertical_scroll_percent=verticalPercent,horizontal_scroll_percent=horizontalPercent,enabled=c.IsEnabled,bounds=new {x=b.X-origin.Left,y=b.Y-origin.Top,width=b.Width,height=b.Height},actions=Actions(e)});
-   if(depth>=maxDepth){if(TreeWalker.ControlViewWalker.GetFirstChild(e)!=null)truncated=true;return;}
-   var child=TreeWalker.ControlViewWalker.GetFirstChild(e);while(child!=null&&tree.Count<max){Walk(child,index,depth+1,maxDepth,max,tree,origin,ref truncated);child=TreeWalker.ControlViewWalker.GetNextSibling(child);}if(child!=null)truncated=true;
-  }catch(ElementNotAvailableException){}catch(InvalidOperationException){}
+ struct WalkItem { public AutomationElement Element; public int Parent; public int Depth; }
+ static void WalkTree(List<AutomationElement> roots,int maxDepth,int max,List<object> tree,RECT origin,ref bool truncated){
+  var deadline=DateTime.UtcNow.AddSeconds(6);
+  var queue=new Queue<WalkItem>();
+  foreach(var root in roots){if(root!=null)queue.Enqueue(new WalkItem{Element=root,Parent=-1,Depth=0});}
+  while(queue.Count>0){
+   if(tree.Count>=max||DateTime.UtcNow>=deadline){truncated=true;return;}
+   var item=queue.Dequeue();
+   var e=item.Element;
+   try{
+    var c=e.Current;if(c.IsOffscreen||c.IsPassword)continue;
+    var b=c.BoundingRectangle;int index=refs.Count;refs.Add(e);
+    string value="";object vp;
+    if(e.TryGetCurrentPattern(ValuePattern.Pattern,out vp)){value=((ValuePattern)vp).Current.Value;if(value.Length>4096)value=value.Substring(0,4096);}
+    if(value==""&&e.TryGetCurrentPattern(TextPattern.Pattern,out vp))value=((TextPattern)vp).DocumentRange.GetText(4096);
+    object selected=null,expanded=null;string toggle="";double? minimum=null,maximum=null,verticalPercent=null,horizontalPercent=null;object verticalScrollable=null,horizontalScrollable=null;
+    if(e.TryGetCurrentPattern(SelectionItemPattern.Pattern,out vp))selected=((SelectionItemPattern)vp).Current.IsSelected;
+    if(e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out vp))expanded=((ExpandCollapsePattern)vp).Current.ExpandCollapseState==ExpandCollapseState.Expanded;
+    if(e.TryGetCurrentPattern(TogglePattern.Pattern,out vp))toggle=((TogglePattern)vp).Current.ToggleState.ToString().ToLowerInvariant();
+    if(e.TryGetCurrentPattern(RangeValuePattern.Pattern,out vp)){var range=((RangeValuePattern)vp).Current;value=range.Value.ToString(CultureInfo.InvariantCulture);minimum=range.Minimum;maximum=range.Maximum;}
+    if(e.TryGetCurrentPattern(ScrollPattern.Pattern,out vp)){var scrolling=((ScrollPattern)vp).Current;verticalScrollable=scrolling.VerticallyScrollable;horizontalScrollable=scrolling.HorizontallyScrollable;verticalPercent=scrolling.VerticalScrollPercent;horizontalPercent=scrolling.HorizontalScrollPercent;}
+    tree.Add(new {index=index,parent=item.Parent,role=c.ControlType.ProgrammaticName,name=Limit(c.Name,4096),value=Limit(value,4096),automation_id=Limit(c.AutomationId,512),help=Limit(c.HelpText,1024),focused=c.HasKeyboardFocus,selected=selected,expanded=expanded,toggle_state=toggle,minimum=minimum,maximum=maximum,vertical_scrollable=verticalScrollable,horizontal_scrollable=horizontalScrollable,vertical_scroll_percent=verticalPercent,horizontal_scroll_percent=horizontalPercent,enabled=c.IsEnabled,bounds=new {x=b.X-origin.Left,y=b.Y-origin.Top,width=b.Width,height=b.Height},actions=Actions(e)});
+    if(item.Depth>=maxDepth){if(TreeWalker.ControlViewWalker.GetFirstChild(e)!=null)truncated=true;continue;}
+    var child=TreeWalker.ControlViewWalker.GetFirstChild(e);
+    while(child!=null){
+     if(DateTime.UtcNow>=deadline){truncated=true;return;}
+     queue.Enqueue(new WalkItem{Element=child,Parent=index,Depth=item.Depth+1});
+     child=TreeWalker.ControlViewWalker.GetNextSibling(child);
+    }
+   }catch(ElementNotAvailableException){}catch(InvalidOperationException){}
+  }
  }
  static void CaptureLimits(int width,int height){if(width<=0||height<=0||width>16384||height>16384||(long)width*height>64*1024*1024)throw new Exception("window exceeds capture limits");}
  static Bitmap WindowBitmap(IntPtr h,RECT physical){
@@ -147,13 +222,13 @@ public static class DesktopHelper {
 
  }
  static object CaptureScreenshot(Dictionary<string,object> p){Available();Clear();bool window=p.ContainsKey("window");var h=window?Target(p):IntPtr.Zero;var r=window?Rect(h):DisplayRect(S(p,"display_id"));return new {snapshot_id=Guid.NewGuid().ToString(),window=window?Window(h):new {id="",app=""},bounds=Bounds(r),mode=ExecutionMode(p),image=Screenshot(h,r,Background(p))};}
- static object Observe(Dictionary<string,object> p){Available();var h=Target(p);Clear();RECT r=Rect(h);var tree=new List<object>();bool truncated=false;if(B(p,"include_text")){int depth=(int)N(p,"max_depth",8),max=(int)N(p,"max_elements",512);if(depth<1||depth>16||max<1||max>1024)throw new Exception("invalid accessibility limits");Walk(AutomationElement.FromHandle(h),-1,0,depth,max,tree,r,ref truncated);}
+ static object Observe(Dictionary<string,object> p){Available();var h=Target(p);Clear();RECT r=Rect(h);var tree=new List<object>();bool truncated=false;if(B(p,"include_text")){int depth=(int)N(p,"max_depth",12),max=(int)N(p,"max_elements",512);if(depth<1||depth>16||max<1||max>1024)throw new Exception("invalid accessibility limits");var roots=new List<AutomationElement>();foreach(var popup in OwnedPopups(h)){try{roots.Add(AutomationElement.FromHandle(popup));}catch{}}try{roots.Add(AutomationElement.FromHandle(h));}catch{}WalkTree(roots,depth,max,tree,r,ref truncated);}
   object image=B(p,"include_screenshot",true)?Screenshot(h,r,Background(p)):null;snapshot=Guid.NewGuid().ToString();observed=h;observedApp=S(Map(p["window"]),"app");observedRect=r;observedAt=DateTime.UtcNow;return new {snapshot_id=snapshot,window=Window(h),bounds=Bounds(r),observation_method=B(p,"include_text")?"uia.control_view":"window_bounds",mode=ExecutionMode(p),elements=tree,image=image,truncated=truncated};}
  static void Send(params INPUT[] input){RequireInputDesktop();if(SendInput((uint)input.Length,input,Marshal.SizeOf(typeof(INPUT)))!=input.Length)throw new Exception("input injection rejected (possibly a higher-integrity or secure desktop)");}
  static INPUT Mouse(uint flag,uint data=0){return new INPUT{type=0,u=new InputUnion{mouse=new MOUSEINPUT{dwFlags=flag,mouseData=data}}};}
  static INPUT Key(ushort vk,uint flags=0,ushort scan=0){return new INPUT{type=1,u=new InputUnion{key=new KEYBDINPUT{vk=vk,flags=flags,scan=scan}}};}
- static void Position(IntPtr h,double x,double y){RequireInputDesktop();RECT r=Rect(h);if(x<0||y<0||x>=r.Right-r.Left||y>=r.Bottom-r.Top)throw new Exception("coordinate is outside the observed window");var point=new POINT{X=r.Left+(int)x,Y=r.Top+(int)y};if(GetAncestor(WindowFromPoint(point),2)!=h)throw new Exception("target point is occluded; no input was sent");if(!SetCursorPos(point.X,point.Y))throw new Exception("cannot position cursor");}
- static void Wheel(IntPtr h,int delta,uint message){if(delta==0)return;RequireInputDesktop();POINT point;if(!GetCursorPos(out point)||GetAncestor(WindowFromPoint(point),2)!=h)throw new Exception("scroll target changed; observe again");if(point.X<short.MinValue||point.X>short.MaxValue||point.Y<short.MinValue||point.Y>short.MaxValue)throw new Exception("wheel coordinates exceed native message bounds");var target=WindowFromPoint(point);uint coordinates=(uint)(ushort)point.X|((uint)(ushort)point.Y<<16);UIntPtr result;if(SendMessageTimeout(target,message,new UIntPtr(unchecked((uint)(delta<<16))),new IntPtr(unchecked((int)coordinates)),2,1000,out result)==IntPtr.Zero)throw new Exception("targeted wheel input was rejected or timed out");}
+ static void Position(IntPtr h,double x,double y){RequireInputDesktop();RECT r=Rect(h);if(x<0||y<0||x>=r.Right-r.Left||y>=r.Bottom-r.Top)throw new Exception("coordinate is outside the observed window");var point=new POINT{X=r.Left+(int)x,Y=r.Top+(int)y};if(!IsSameWindowOrOwned(GetAncestor(WindowFromPoint(point),2),h))throw new Exception("target point is occluded; no input was sent");if(!SetCursorPos(point.X,point.Y))throw new Exception("cannot position cursor");}
+ static void Wheel(IntPtr h,int delta,uint message){if(delta==0)return;RequireInputDesktop();POINT point;if(!GetCursorPos(out point)||!IsSameWindowOrOwned(GetAncestor(WindowFromPoint(point),2),h))throw new Exception("scroll target changed; observe again");if(point.X<short.MinValue||point.X>short.MaxValue||point.Y<short.MinValue||point.Y>short.MaxValue)throw new Exception("wheel coordinates exceed native message bounds");var target=WindowFromPoint(point);uint coordinates=(uint)(ushort)point.X|((uint)(ushort)point.Y<<16);UIntPtr result;if(SendMessageTimeout(target,message,new UIntPtr(unchecked((uint)(delta<<16))),new IntPtr(unchecked((int)coordinates)),2,1000,out result)==IntPtr.Zero)throw new Exception("targeted wheel input was rejected or timed out");}
  static ushort KeyCode(string key){string k=key.ToLowerInvariant();switch(k){case "ctrl":case "control":case "control_l":return 0x11;case "alt":case "alt_l":return 0x12;case "shift":case "shift_l":return 0x10;case "meta":case "command":case "super_l":return 0x5B;case "return":case "enter":return 0x0D;case "tab":return 9;case "escape":case "esc":return 0x1B;case "space":return 0x20;case "backspace":return 8;case "delete":return 0x2E;case "left":return 0x25;case "up":return 0x26;case "right":return 0x27;case "down":return 0x28;case "home":return 0x24;case "end":return 0x23;case "pageup":case "page_up":return 0x21;case "pagedown":case "page_down":return 0x22;case "period":case ".":return 0xBE;case "comma":case ",":return 0xBC;case "minus":case "-":return 0xBD;}
   int f;if(k.StartsWith("f")&&int.TryParse(k.Substring(1),out f)&&f>=1&&f<=12)return (ushort)(0x6F+f);if(k.Length==1&&char.IsLetterOrDigit(k[0]))return (ushort)char.ToUpperInvariant(k[0]);throw new Exception("unsupported key name");}
  static void Chord(string chord){var keys=chord.Split('+').Select(x=>KeyCode(x.Trim())).ToArray();if(keys.Length<1||keys.Length>5)throw new Exception("invalid key chord");int pressed=0;try{foreach(var key in keys){Send(Key(key));pressed++;}}finally{for(int i=pressed-1;i>=0;i--)Send(Key(keys[i],2));}}
@@ -196,7 +271,7 @@ public static class DesktopHelper {
      for(int i=0;i<count;i++){Send(Mouse(down),Mouse(up));if(i+1<count)Thread.Sleep(60);}used="foreground_input.send_input";break;
     }
     case "press_key":Activate(h);Chord(S(p,"key"));used="foreground_input.send_input";break;
-    case "type_text":Activate(h);foreach(char c in S(p,"text")){if(GetForegroundWindow()!=h)throw new Exception("focus changed during input; observe again before continuing");Send(Key(0,4,c),Key(0,6,c));}used="foreground_input.send_input";break;
+    case "type_text":Activate(h);foreach(char c in S(p,"text")){if(!IsSameWindowOrOwned(GetForegroundWindow(),h))throw new Exception("focus changed during input; observe again before continuing");Send(Key(0,4,c),Key(0,6,c));}used="foreground_input.send_input";break;
     case "scroll":{
      double x=N(p,"x"),y=N(p,"y");
      if(p.ContainsKey("element_index")){

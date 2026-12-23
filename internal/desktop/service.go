@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"log"
 	"sync"
 	"time"
 
@@ -309,19 +310,23 @@ func (s *Service) Call(ctx context.Context, actor, id string, req Request) (Resp
 	}
 	b, _ := json.Marshal(req)
 	if _, err := item.rw.Write(append(b, '\n')); err != nil {
+		log.Printf("[desktop] target=%s session=%s method=%s write_err=%v", item.TargetID, id, req.Method, err)
 		s.Remove(id)
 		return Response{}, errors.New("desktop transport failed; re-open the session")
 	}
 	if !item.reader.Scan() {
+		log.Printf("[desktop] target=%s session=%s method=%s scan_err=%v ctx_err=%v", item.TargetID, id, req.Method, item.reader.Err(), ctx.Err())
 		s.Remove(id)
 		return Response{}, errors.New("desktop response interrupted; action outcome may be unknown, do not retry without observation")
 	}
 	var res Response
 	if err := json.Unmarshal(item.reader.Bytes(), &res); err != nil || res.ID != req.ID {
+		log.Printf("[desktop] target=%s session=%s method=%s decode_err=%v", item.TargetID, id, req.Method, err)
 		s.Remove(id)
 		return Response{}, errors.New("invalid desktop response")
 	}
 	if ctx.Err() != nil {
+		log.Printf("[desktop] target=%s session=%s method=%s ctx_err=%v", item.TargetID, id, req.Method, ctx.Err())
 		s.Remove(id)
 		return Response{}, ctx.Err()
 	}
@@ -363,6 +368,7 @@ func (s *Service) Call(ctx context.Context, actor, id string, req Request) (Resp
 		return Response{}, errors.New("desktop audit completion failed; action may have executed, do not retry")
 	}
 	if !res.OK {
+		log.Printf("[desktop] target=%s session=%s method=%s error_code=%s error=%s", item.TargetID, id, req.Method, res.ErrorCode, res.Error)
 		return res, &ProtocolError{Code: res.ErrorCode, Message: res.Error}
 	}
 	return res, nil
