@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ArrowUpRight, Building2, Fingerprint, KeyRound, Palette, Search, Settings2, ShieldCheck, Users } from "lucide-react";
+import { ArrowUpRight, Building2, Fingerprint, Globe, KeyRound, Palette, Search, Settings2, ShieldCheck, Users } from "lucide-react";
 import { Select, Switch } from "antd";
 import { api } from "../api";
 import { ForwardRetentionSettings } from "../components/ForwardLogs";
@@ -12,7 +12,7 @@ import type { AdminOrg, AdminUser, ConsoleData, Member } from "../types";
 
 export function SystemAdminPage({ data }: { data: ConsoleData }) {
   const { t } = useI18n();
-  const [modal, setModal] = useState<"" | "users" | "orgs" | "branding" | "auth" | "dingtalk" | "ldap">("");
+  const [modal, setModal] = useState<"" | "users" | "orgs" | "branding" | "auth" | "mcp" | "dingtalk" | "ldap">("");
   const adminUsers = useQuery({ queryKey: ["admin-users"], queryFn: api.adminUsers, enabled: data.user.is_system_admin && modal === "users" });
   const adminOrgs = useQuery({ queryKey: ["admin-orgs"], queryFn: api.adminOrgs, enabled: data.user.is_system_admin && modal === "orgs" });
   return (
@@ -23,12 +23,13 @@ export function SystemAdminPage({ data }: { data: ConsoleData }) {
         <button type="button" className="admin-card" onClick={() => setModal("orgs")}><span className="admin-card-icon"><Building2 /></span><span className="admin-card-copy"><strong>{t("adminOrgsTitle")}</strong><span>{t("adminOrgsBody")}</span></span><ArrowUpRight className="admin-card-arrow" /></button>
       </div>
       <div className="admin-settings-grid">
-        {([ ["branding", Palette, "adminBrandingSettings"], ["auth", ShieldCheck, "adminAuthSettings"], ["dingtalk", Fingerprint, "adminProviderDingTalk"], ["ldap", Settings2, "adminProviderLDAP"] ] as const).map(([id, Icon, label]) => <button key={id} type="button" className="admin-setting-card" onClick={() => setModal(id)}><Icon /><strong>{t(label)}</strong><ArrowUpRight /></button>)}
+        {([ ["branding", Palette, "adminBrandingSettings"], ["auth", ShieldCheck, "adminAuthSettings"], ["mcp", Globe, "adminMCPSettings"], ["dingtalk", Fingerprint, "adminProviderDingTalk"], ["ldap", Settings2, "adminProviderLDAP"] ] as const).map(([id, Icon, label]) => <button key={id} type="button" className="admin-setting-card" onClick={() => setModal(id)}><Icon /><strong>{t(label)}</strong><ArrowUpRight /></button>)}
       </div>
       {modal === "users" && <AdminUsersModal users={adminUsers.data?.users || []} loading={adminUsers.isLoading} error={adminUsers.error} currentUserID={data.user.id} onClose={() => setModal("")} />}
       {modal === "orgs" && <AdminOrgsModal orgs={(adminOrgs.data?.organizations || []).filter((org) => !org.is_personal)} loading={adminOrgs.isLoading} error={adminOrgs.error} onClose={() => setModal("")} />}
       {modal === "branding" && <BrandingSettingsModal data={data} onClose={() => setModal("")} />}
       {modal === "auth" && <AuthSettingsModal onClose={() => setModal("")} />}
+      {modal === "mcp" && <MCPSettingsModal onClose={() => setModal("")} />}
       {modal === "dingtalk" && <ProviderModal title={t("adminProviderDingTalk")} action={api.updateDingTalkSettings} onClose={() => setModal("")} />}
       {modal === "ldap" && <ProviderModal title={t("adminProviderLDAP")} action={api.updateLDAPSettings} onClose={() => setModal("")} />}
     </div>
@@ -99,6 +100,27 @@ function AuthSettingsModal({ onClose }: { onClose: () => void }) {
   return <Modal title={t("adminAuthSettings")} onClose={onClose} closeOnEscape={false} className="admin-settings-modal">
     {!settings.data ? <p>{t("loading")}</p> : <form className="stack" onSubmit={(event) => formSubmit(event, (body) => mutation.mutate(body))}>
       <Toggle name="public_registration" label={t("adminPublicRegistration")} defaultChecked={Boolean(auth.public_registration)} />
+      <ErrorMessage error={mutation.error} />
+      <ModalActions onCancel={onClose} submit={t("save")} />
+    </form>}
+  </Modal>;
+}
+
+function MCPSettingsModal({ onClose }: { onClose: () => void }) {
+  const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const settings = useQuery({ queryKey: ["admin-settings"], queryFn: api.adminSettings });
+  const mutation = useMutation({
+    mutationFn: (body: Record<string, string>) => api.updateMCPSettings({ base_url: body.base_url || "" }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["admin-settings"] });
+      onClose();
+    },
+  });
+  const mcp = (settings.data?.mcp || {}) as { base_url?: string };
+  return <Modal title={t("adminMCPSettings")} onClose={onClose} closeOnEscape={false} className="admin-settings-modal">
+    {!settings.data ? <p>{t("loading")}</p> : <form className="stack" onSubmit={(event) => formSubmit(event, (body) => mutation.mutate(body))}>
+      <Field label={t("adminMCPBaseURL")} name="base_url" defaultValue={mcp.base_url || ""} placeholder={t("adminMCPBaseURLPlaceholder")} />
       <ErrorMessage error={mutation.error} />
       <ModalActions onCancel={onClose} submit={t("save")} />
     </form>}

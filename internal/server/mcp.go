@@ -62,6 +62,7 @@ func (a *App) mcpHandlerWithServer(newServer func(mcpActor) *mcp.Server) http.Ha
 		defer release()
 		requestContext = context.WithValue(requestContext, mcpSessionSourceIPKey{}, sshSourceIPFromRequest(r))
 		requestContext = context.WithValue(requestContext, mcpTargetScopeKey{}, actor.TargetScope)
+		requestContext = context.WithValue(requestContext, mcpRequestBaseURLKey{}, a.mcpPublicBaseURL(r.Context(), r))
 		r = r.WithContext(context.WithValue(requestContext, communicationsPrincipalKey{}, principal))
 		handler.ServeHTTP(w, r)
 	})
@@ -571,6 +572,9 @@ func (a *App) newMCPServer(actorCtx mcpActor) *mcp.Server {
 	}
 	if mcpToolGroupAllowed(actorCtx.ToolGroups, "desktop") {
 		a.addMCPDesktopTools(s, actor)
+	}
+	if mcpToolGroupAllowed(actorCtx.ToolGroups, "desktop") || mcpToolGroupAllowed(actorCtx.ToolGroups, "session") {
+		a.addMCPFileTransferTools(s, actor)
 	}
 	if !mcpAnyManagementToolGroupAllowed(actorCtx.ToolGroups) {
 		return s

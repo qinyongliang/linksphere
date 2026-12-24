@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -11,6 +14,7 @@ const (
 	settingBranding = "branding"
 	settingDingTalk = "dingtalk"
 	settingLDAP     = "ldap"
+	settingMCP      = "mcp"
 )
 
 type authSettings struct {
@@ -95,4 +99,53 @@ func (a *App) clearBrandingCache() {
 	a.brandingCache = brandingSettings{}
 	a.brandingCacheValid = false
 	a.brandingCacheMu.Unlock()
+}
+
+type mcpSettings struct {
+	BaseURL string `json:"base_url"`
+}
+
+func normalizeMCPSettings(value mcpSettings) (mcpSettings, error) {
+	raw := strings.TrimSpace(value.BaseURL)
+	if raw == "" {
+		return mcpSettings{}, nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return mcpSettings{}, errors.New("base_url must be a valid http:// or https:// URL")
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return mcpSettings{}, errors.New("base_url must not include query parameters or fragments")
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	return mcpSettings{BaseURL: strings.TrimRight(parsed.String(), "/")}, nil
+}
+
+func (a *App) loadMCPSettings(ctx context.Context) (mcpSettings, error) {
+	if a.store == nil {
+		return mcpSettings{}, nil
+	}
+	setting, err := a.store.Repository().GetSystemSetting(ctx, settingMCP)
+	if isNotFound(err) {
+		return mcpSettings{}, nil
+	}
+	if err != nil {
+		return mcpSettings{}, err
+	}
+	var out mcpSettings
+	if err := json.Unmarshal([]byte(setting.ValueJSON), &out); err != nil {
+		return mcpSettings{}, err
+	}
+	normalized, err := normalizeMCPSettings(out)
+	if err != nil {
+		return mcpSettings{}, nil
+	}
+	return normalized, nil
+}
+
+func (a *App) mcpPublicBaseURL(ctx context.Context, r *http.Request) string {
+	if cfg, err := a.loadMCPSettings(ctx); err == nil && cfg.BaseURL != "" {
+		return cfg.BaseURL
+	}
+	return publicBaseURL(r, a.cfg.publicHost())
 }

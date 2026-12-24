@@ -44,6 +44,12 @@ func (a *App) handleAdminSettings(w http.ResponseWriter, r *http.Request, user s
 		return
 	}
 	out[settingBranding] = brandingConfig
+	mcpConfig, err := a.loadMCPSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out[settingMCP] = mcpConfig
 	for _, key := range []string{settingDingTalk, settingLDAP} {
 		setting, err := a.store.Repository().GetSystemSetting(r.Context(), key)
 		if isNotFound(err) {
@@ -86,6 +92,29 @@ func (a *App) handleUpdateBrandingSettings(w http.ResponseWriter, r *http.Reques
 	}
 	a.clearBrandingCache()
 	writeJSON(w, http.StatusOK, map[string]any{settingBranding: branding})
+}
+
+func (a *App) handleUpdateMCPSettings(w http.ResponseWriter, r *http.Request, user store.User) {
+	var req mcpSettings
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	normalized, err := normalizeMCPSettings(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	payload, err := json.Marshal(normalized)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.store.Repository().UpsertSystemSetting(r.Context(), settingMCP, payload, user.ID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{settingMCP: normalized})
 }
 
 func (a *App) handleUpdateAuthSettings(w http.ResponseWriter, r *http.Request, user store.User) {

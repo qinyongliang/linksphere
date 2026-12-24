@@ -35,6 +35,7 @@ type App struct {
 	runningAudits       *runningAuditStore
 	terminalSessions    *terminalSessionManager
 	desktopSessions     *desktop.Service
+	mcpFileTransfers    *mcpFileTransferManager
 	tunnels             *tunnelManager
 	forwards            *edgeForwardManager
 	auditRecordingsPath string
@@ -58,6 +59,7 @@ func NewApp(cfg Config) *App {
 		manualReviews:    newManualReviewHub(),
 		runningAudits:    newRunningAuditStore(),
 		terminalSessions: newTerminalSessionManager(),
+		mcpFileTransfers: newMCPFileTransferManager(),
 	}
 	app.desktopSessions = app.newDesktopService()
 	return app

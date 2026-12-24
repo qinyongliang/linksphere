@@ -86,7 +86,7 @@ func (a *App) handleCreateMCPToken(w http.ResponseWriter, r *http.Request, user 
 	writeJSON(w, http.StatusCreated, apiCreateMCPTokenResponse{
 		Token:      apiMCPTokenFromStore(token),
 		TokenValue: value,
-		MCPJSON:    mcpClientJSON(publicBaseURL(r, a.cfg.publicHost()), value),
+		MCPJSON:    mcpClientJSON(a.mcpPublicBaseURL(r.Context(), r), value),
 	})
 }
 

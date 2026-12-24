@@ -184,6 +184,7 @@ export const api = {
   adminSettings: () => request<Record<string, unknown>>("/api/admin/settings"),
   updateBrandingSettings: (body: Record<string, unknown>) => request<void>("/api/admin/settings/branding", put(body)),
   updateAuthSettings: (body: Record<string, unknown>) => request<void>("/api/admin/settings/auth", put(body)),
+  updateMCPSettings: (body: Record<string, unknown>) => request<void>("/api/admin/settings/mcp", put(body)),
   updateDingTalkSettings: (body: Record<string, unknown>) => request<void>("/api/admin/settings/dingtalk", put(body)),
   updateLDAPSettings: (body: Record<string, unknown>) => request<void>("/api/admin/settings/ldap", put(body)),
   adminUsers: () => request<{ users: AdminUser[] }>("/api/admin/users"),
